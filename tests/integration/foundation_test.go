@@ -8,9 +8,11 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -49,15 +51,27 @@ import (
 type graphQLFixture struct {
 	responses map[string]string
 	calls     atomic.Int32
+
+	mu  sync.Mutex
+	ops map[string]int
 }
 
-func newGraphQLFixture() *graphQLFixture { return &graphQLFixture{responses: map[string]string{}} }
+func newGraphQLFixture() *graphQLFixture {
+	return &graphQLFixture{responses: map[string]string{}, ops: map[string]int{}}
+}
+
+// opCalls reports how many requests named operation op.
+func (g *graphQLFixture) opCalls(op string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ops[op]
+}
 
 func (g *graphQLFixture) On(op, body string) { g.responses[op] = body }
 
 // onContributionDefaults registers canned responses for the split
 // contributionsCollection queries (four single-field aggregates + the
-// windowed mini calendar) so profile hydration succeeds. Each op is only
+// windowed mini calendar) so UserContributions succeeds. Each op is only
 // filled when a test has not already registered its own response, so
 // callers keep full control over the values they assert on.
 func (g *graphQLFixture) onContributionDefaults() {
@@ -81,10 +95,29 @@ func (g *graphQLFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	_ = req.Body.Close()
 
 	var payload struct {
-		OpName string `json:"operationName"`
-		Query  string `json:"query"`
+		OpName    string         `json:"operationName"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	_ = json.Unmarshal(body, &payload)
+	g.mu.Lock()
+	g.ops[payload.OpName]++
+	g.mu.Unlock()
+
+	// GitHub fails the whole query when a connection asks for more than
+	// 100 records (or a negative count), which blanks the card. Every
+	// query names its page-size variables `first` / `<x>First`.
+	for name, v := range payload.Variables {
+		n, isNumber := v.(float64)
+		if !isNumber || !strings.HasSuffix(strings.ToLower(name), "first") {
+			continue
+		}
+		if n < 0 || n > 100 {
+			return jsonResponse(req, http.StatusOK, fmt.Sprintf(
+				`{"errors":[{"type":"EXCESSIVE_PAGINATION","message":"%s: $%s=%v is outside the 0..100 range GitHub accepts for first"}]}`,
+				payload.OpName, name, n)), nil
+		}
+	}
 
 	resp, ok := g.responses[payload.OpName]
 	if !ok {
@@ -181,6 +214,7 @@ const (
 	userContributionPullRequestReviewsOcto = `{"data":{"user":{"contributionsCollection":{"totalPullRequestReviewContributions":68}}}}`
 	userContributionPullRequestsOctocat    = `{"data":{"user":{"contributionsCollection":{"totalPullRequestContributions":290}}}}`
 	userContributionIssuesOctocat          = `{"data":{"user":{"contributionsCollection":{"totalIssueContributions":443}}}}`
+	userRepositoriesContributedToOcto      = `{"data":{"user":{"repositoriesContributedTo":{"totalCount":42}}}}`
 
 	// The trailing mini calendar is reconstructed from windowed
 	// contributionsCollection(from,to) queries. An empty week list keeps
@@ -241,8 +275,9 @@ func newEngineDeps(t testing.TB, gqlBody map[string]string) (engine.Deps, *graph
 	for op, body := range gqlBody {
 		fixture.On(op, body)
 	}
-	// Auto-register the split contributionsCollection queries so profile
-	// hydration succeeds; callers may override any of them via gqlBody.
+	// Auto-register the split contributionsCollection queries so
+	// UserContributions succeeds; callers may override any of them via
+	// gqlBody.
 	fixture.onContributionDefaults()
 
 	gql, err := githubapi.NewGraphQL(
@@ -350,7 +385,8 @@ func TestEngine_ComputeUser(t *testing.T) {
 }
 
 // TestEngine_ComputeOrganization is US5 AS3: organization dispatch
-// uses the GraphQL Organization queries.
+// uses the GraphQL Organization queries, and the requested AccountUser
+// is overridden with AccountOrganization.
 func TestEngine_ComputeOrganization(t *testing.T) {
 	t.Parallel()
 
@@ -363,7 +399,7 @@ func TestEngine_ComputeOrganization(t *testing.T) {
 	res, err := engine.Compute(context.Background(), engine.Request{
 		Login:    "github",
 		Template: "noop",
-		Account:  plugins.AccountOrganization,
+		Account:  plugins.AccountUser,
 	}, deps)
 	if err != nil {
 		t.Fatalf("Compute: %v", err)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mjun0812/github-metrics/internal/config"
@@ -89,6 +90,48 @@ func TestRun_FeaturedDescByStars(t *testing.T) {
 // "owner/repo" or bare "repo" names overrides the auto-list, the output
 // order follows the input order (not the sort key), and unknown repos
 // are silently dropped.
+// TestRun_Random checks plugin_repositories_random fills Random with
+// Featured reordered by the plugin's shuffler, here one that reverses
+// it, and only when set.
+func TestRun_Random(t *testing.T) {
+	t.Parallel()
+	reverse := func(n int, swap func(i, j int)) {
+		for i := 0; i < n/2; i++ {
+			swap(i, n-1-i)
+		}
+	}
+	for _, tc := range []struct {
+		random any
+		want   []string
+	}{
+		{true, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha", "octocat/gamma"}},
+		{"yes", []string{"octocat/epsilon", "octocat/beta", "octocat/alpha", "octocat/gamma"}},
+		{false, nil},
+	} {
+		data := plugins.NewData()
+		data.Computed.RepositoryList = octocatRepos()
+		pc := &plugins.PluginContext{
+			Inputs: map[string]any{"plugin_repositories": true, "plugin_repositories_random": tc.random},
+			Data:   data,
+		}
+		out, err := repositories.NewPluginWithShuffle(reverse).Run(context.Background(), pc)
+		if err != nil {
+			t.Fatalf("random=%v: Run: %v", tc.random, err)
+		}
+		r := out.(*repositories.Result)
+		var got []string
+		if r.Random != nil {
+			got = nameList(r.Random)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("random=%v: Random = %v, want %v", tc.random, got, tc.want)
+		}
+		if want := []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon"}; !reflect.DeepEqual(nameList(r.Featured), want) {
+			t.Errorf("random=%v: Featured = %v, want it unshuffled %v", tc.random, nameList(r.Featured), want)
+		}
+	}
+}
+
 func TestRun_FeaturedExplicitList(t *testing.T) {
 	t.Parallel()
 	data := plugins.NewData()
@@ -167,6 +210,28 @@ func TestRun_Skipped(t *testing.T) {
 	r := run(t, nil, nil)
 	if !r.Skipped {
 		t.Errorf("expected Skipped=true; got %+v", r)
+	}
+}
+
+// TestRun_SkippedRepositories asserts plugin_repositories_skipped, and
+// the global repositories_skipped it inherits, drop repositories.
+func TestRun_SkippedRepositories(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		inputs map[string]any
+	}{
+		{"plugin list", map[string]any{"plugin_repositories_skipped": "alpha, octocat/gamma"}},
+		{"global list", map[string]any{"plugin_repositories_skipped": "alpha", "repositories_skipped": "octocat/gamma"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := nameList(run(t, octocatRepos(), tc.inputs).Featured)
+			if want := []string{"octocat/beta", "octocat/epsilon"}; !slices.Equal(got, want) {
+				t.Errorf("featured = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

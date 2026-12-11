@@ -6,8 +6,7 @@
 // MVP scope (Phase 3 US1):
 //   - Featured: filter by `_forks` / `_skipped` and sort by `_order`
 //     (stars / forks / watchers).
-//   - Random: deterministic Fisher-Yates over Featured when
-//     `_random=true` (seed via `_random_seed`).
+//   - Random: Fisher-Yates over Featured when `_random=true`.
 //   - Starred (012): fetched from `/users/<login>/starred` when
 //     `_starred=true`. Falls back to the Featured-copy placeholder
 //     when REST is unavailable (test paths / no token).
@@ -25,7 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strings"
@@ -41,13 +40,17 @@ import (
 const Name = "repositories"
 
 // Plugin is the singleton registered with the global plugin registry.
-var Plugin plugins.Plugin = &repositoriesPlugin{}
+var Plugin plugins.Plugin = &repositoriesPlugin{shuffle: rand.Shuffle}
 
 func init() {
 	plugins.Register(Plugin)
 }
 
-type repositoriesPlugin struct{}
+type repositoriesPlugin struct {
+	// shuffle orders the Random section; tests replace it to get a
+	// fixed order.
+	shuffle func(n int, swap func(i, j int))
+}
 
 func (p *repositoriesPlugin) Name() string { return Name }
 
@@ -77,9 +80,8 @@ type inputs struct {
 	// upstream's `plugin_repositories_featured` (comma-separated
 	// "owner/repo" or bare "repo" against the current login). Empty
 	// means "auto-pick from owner-affiliated repos" (Go extension).
-	featured   []string
-	limit      int
-	randomSeed int64
+	featured []string
+	limit    int
 }
 
 func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
@@ -120,7 +122,7 @@ func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 		if !in.includeForks && r.IsFork {
 			continue
 		}
-		if _, drop := in.skipped[r.NameWithOwner]; drop {
+		if pluginutil.RepoInSet(r.NameWithOwner, in.skipped) {
 			continue
 		}
 		filtered = append(filtered, r)
@@ -143,7 +145,7 @@ func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 
 	res := &Result{Featured: featured}
 	if in.random {
-		res.Random = randomSubset(featured, in.limit, in.randomSeed)
+		res.Random = randomSubset(featured, in.limit, p.shuffle)
 	}
 	if in.pinned {
 		// Spec 013: real viewer.pinnedItems GraphQL fetch. When the
@@ -340,22 +342,12 @@ func selectFeatured(pool []plugins.Repository, ids []string, user *plugins.User)
 	return out
 }
 
-// randomSubset returns at most `limit` repositories drawn from src via
-// fisher-yates on a copy. seed=0 picks a deterministic seed=1 so tests
-// can pin the order without exporting a knob.
-func randomSubset(src []plugins.Repository, limit int, seed int64) []plugins.Repository {
-	if seed == 0 {
-		seed = 1
-	}
+// randomSubset returns at most `limit` repositories drawn from src by
+// shuffling a copy.
+func randomSubset(src []plugins.Repository, limit int, shuffle func(n int, swap func(i, j int))) []plugins.Repository {
 	out := make([]plugins.Repository, len(src))
 	copy(out, src)
-	// Deterministic shuffle for test reproducibility; not crypto.
-	// #nosec G404 -- math/rand is intentional for seeded fisher-yates.
-	r := rand.New(rand.NewSource(seed))
-	for i := len(out) - 1; i > 0; i-- {
-		j := r.Intn(i + 1)
-		out[i], out[j] = out[j], out[i]
-	}
+	shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -367,7 +359,7 @@ func parseInputs(in map[string]any) inputs {
 		order:        "stars",
 		limit:        6,
 		affiliations: map[string]struct{}{},
-		skipped:      map[string]struct{}{},
+		skipped:      pluginutil.ReadSkippedRepos(in, "plugin_repositories_skipped"),
 	}
 	if v, ok := in["plugin_repositories_order"]; ok {
 		if s, ok := v.(string); ok && s != "" {
@@ -390,14 +382,8 @@ func parseInputs(in map[string]any) inputs {
 		out.affiliations[strings.ToUpper(s)] = struct{}{}
 	}
 	out.featured = pluginutil.ReadCSV(in, "plugin_repositories_featured")
-	for _, s := range pluginutil.ReadCSV(in, "plugin_repositories_skipped") {
-		out.skipped[s] = struct{}{}
-	}
 	if v, ok := pluginutil.ReadInt(in, "plugin_repositories_batch"); ok {
 		out.limit = v
-	}
-	if v, ok := pluginutil.ReadInt(in, "plugin_repositories_random_seed"); ok {
-		out.randomSeed = int64(v)
 	}
 	return out
 }

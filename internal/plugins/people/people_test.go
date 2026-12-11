@@ -137,11 +137,45 @@ func TestRun_DefaultTypes(t *testing.T) {
 	}
 }
 
+// TestRun_Shuffle checks plugin_people_shuffle reorders each list with
+// the plugin's shuffler, here one that reverses it, and only when set.
+func TestRun_Shuffle(t *testing.T) {
+	t.Parallel()
+	reverse := func(n int, swap func(i, j int)) {
+		for i := 0; i < n/2; i++ {
+			swap(i, n-1-i)
+		}
+	}
+	for _, tc := range []struct {
+		shuffle any
+		want    []string
+	}{
+		{true, []string{"bob", "alice"}},
+		{"yes", []string{"bob", "alice"}},
+		{false, []string{"alice", "bob"}},
+		{nil, []string{"alice", "bob"}},
+	} {
+		pc := &plugins.PluginContext{
+			Data:    plugins.NewData(),
+			Inputs:  map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_shuffle": tc.shuffle},
+			GraphQL: newGQL(t, followersBody),
+		}
+		out, err := people.NewPluginWithShuffle(reverse).Run(context.Background(), pc)
+		if err != nil {
+			t.Fatalf("shuffle=%v: Run: %v", tc.shuffle, err)
+		}
+		got := []string{loginAt(out, "followers", 0), loginAt(out, "followers", 1)}
+		if got[0] != tc.want[0] || got[1] != tc.want[1] {
+			t.Errorf("shuffle=%v: followers = %v, want %v", tc.shuffle, got, tc.want)
+		}
+	}
+}
+
 // TestRun_GraphQLSizeAndLimit asserts the GraphQL `first` / `size`
 // arguments sent upstream. The defaults follow the upstream metadata.yml
-// (plugin_people_size: 28, plugin_people_limit: 24), and a limit above
-// 100 is clamped because GitHub rejects a connection `first` above 100
-// with EXCESSIVE_PAGINATION, which would blank the whole section.
+// (plugin_people_size: 28, plugin_people_limit: 24), and a limit outside
+// 0..100 is clamped because GitHub rejects such a connection `first`,
+// which would blank the whole section.
 func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -152,6 +186,7 @@ func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 	}{
 		{"defaults", map[string]any{}, 24, 28},
 		{"limit clamped to 100", map[string]any{"plugin_people_limit": 150}, 100, 28},
+		{"negative limit clamped to 0", map[string]any{"plugin_people_limit": -1}, 0, 28},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

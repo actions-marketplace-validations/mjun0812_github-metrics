@@ -90,15 +90,12 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	commentsLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit", 200)
 	issuesLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit_issues", 100)
 	// GitHub's GraphQL connections reject first > 100 with
-	// EXCESSIVE_PAGINATION, which fails the entire UserReactions query
-	// and blanks the card. The upstream plugin_reactions_limit default
-	// is 200, so clamp both connection sizes to GitHub's 100 ceiling. (#472)
-	if commentsLimit > 100 {
-		commentsLimit = 100
-	}
-	if issuesLimit > 100 {
-		issuesLimit = 100
-	}
+	// EXCESSIVE_PAGINATION and a negative first outright, either of
+	// which fails the entire UserReactions query and blanks the card.
+	// The upstream plugin_reactions_limit default is 200, so clamp both
+	// connection sizes to the 0..100 range GitHub accepts. (#472)
+	commentsLimit = min(max(commentsLimit, 0), 100)
+	issuesLimit = min(max(issuesLimit, 0), 100)
 	days := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_days", 0)
 	display := readDisplay(pc.Inputs)
 	details := readDetails(pc.Inputs)
@@ -118,6 +115,13 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	}
 
 	// Collect raw reaction contents and count scanned comments.
+	// Like upstream, reactions by ignored users are dropped; a reaction
+	// whose user is gone (deleted account) is kept.
+	ignored := pluginutil.ReadIgnoredUsers(pc.Inputs, "plugin_reactions_ignored")
+	isIgnored := func(login string) bool {
+		_, ok := ignored[strings.ToLower(login)]
+		return ok
+	}
 	counts := map[string]int{}
 	comments := 0
 	if resp.User.IssueComments != nil {
@@ -130,7 +134,7 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 				continue
 			}
 			for _, react := range n.Reactions.Nodes {
-				if react == nil {
+				if react == nil || (react.User != nil && isIgnored(react.User.Login)) {
 					continue
 				}
 				counts[string(react.Content)]++
@@ -147,7 +151,7 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 				continue
 			}
 			for _, react := range n.Reactions.Nodes {
-				if react == nil {
+				if react == nil || (react.User != nil && isIgnored(react.User.Login)) {
 					continue
 				}
 				counts[string(react.Content)]++
