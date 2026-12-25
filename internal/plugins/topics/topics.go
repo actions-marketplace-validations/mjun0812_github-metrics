@@ -13,7 +13,7 @@ package topics
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"net/url"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/plugins"
@@ -24,13 +24,17 @@ import (
 const Name = "topics"
 
 // Plugin is the singleton registered with the global plugin registry.
-var Plugin plugins.Plugin = &topicsPlugin{}
+var Plugin plugins.Plugin = &topicsPlugin{navigator: httpNavigatorFor}
 
 func init() {
 	plugins.Register(Plugin)
 }
 
-type topicsPlugin struct{}
+type topicsPlugin struct {
+	// navigator builds the Navigator a run reads the topics page with;
+	// tests replace it with a fake.
+	navigator func(pc *plugins.PluginContext) Navigator
+}
 
 func (p *topicsPlugin) Name() string { return Name }
 
@@ -68,11 +72,6 @@ type Navigator interface {
 	Fetch(ctx context.Context, url string) ([]Topic, error)
 }
 
-// NavigatorKey is the inputs map slot tests use to inject a fake
-// Navigator. Production code never sets this — the plugin falls back to
-// pc.Render.
-const NavigatorKey = "_test_topics_navigator"
-
 type topicsInputs struct {
 	mode  string
 	limit int
@@ -80,10 +79,22 @@ type topicsInputs struct {
 }
 
 func (p *topicsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	in := parseInputs(pc.Inputs)
+
+	// Gate: the user must enable the plugin via `plugin_topics`. Without
+	// this gate the plugin would always run and pollute Result.Errors
+	// with "navigator not available" entries even when topics was never
+	// requested.
+	if !pluginutil.Truthy(pc.Inputs["plugin_topics"]) {
+		return &Result{
+			Skipped:       true,
+			SkippedReason: plugins.SkipReasonDisabled,
+			List:          []Topic{},
+			Mode:          in.mode,
+			Limit:         in.limit,
+			Sort:          in.sort,
+		}, nil
+	}
 
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		return &Result{
@@ -96,14 +107,11 @@ func (p *topicsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 		}, nil
 	}
 
-	// Gate: the user must enable the plugin via `plugin_topics`. Without
-	// this gate the plugin would always run and pollute Result.Errors
-	// with "navigator not available" entries even when topics was never
-	// requested.
-	if !pluginutil.Truthy(pc.Inputs["plugin_topics"]) {
+	// Starred topics come from a user's stars; organizations have none.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin_topics not enabled",
+			SkippedReason: reason,
 			List:          []Topic{},
 			Mode:          in.mode,
 			Limit:         in.limit,
@@ -122,11 +130,7 @@ func (p *topicsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 		}, nil
 	}
 
-	nav := pickNavigator(pc)
-	// pickNavigator always returns a non-nil Navigator: tests can inject
-	// one via NavigatorKey, otherwise we fall back to a stdlib-backed
-	// httpNavigator. (No external dependency on a browser any
-	// more — the GitHub stars-topics page is fully SSR.)
+	nav := p.navigator(pc)
 
 	login := pluginutil.LoginFromInputs(pc.Inputs)
 	if login == "" {
@@ -144,9 +148,9 @@ func (p *topicsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 	// page implements all three declared sort methods server-side, so we
 	// pass the mapped parameter and preserve the returned order, exactly
 	// like upstream's browser-based navigation did.
-	url := fmt.Sprintf("https://github.com/stars/%s/topics?direction=desc&sort=%s",
-		login, pageSortParam(in.sort))
-	list, err := nav.Fetch(ctx, url)
+	pageURL := fmt.Sprintf("https://github.com/stars/%s/topics?direction=desc&sort=%s",
+		url.PathEscape(login), pageSortParam(in.sort))
+	list, err := nav.Fetch(ctx, pageURL)
 	if err != nil {
 		wrapped := fmt.Errorf("topics: %w", err)
 		// Network errors (timeouts, transient 5xx, context cancellation)
@@ -174,28 +178,11 @@ func (p *topicsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 	}, nil
 }
 
-// pickNavigator returns the test-injected Navigator if present.
-// Otherwise it returns a stdlib-backed httpNavigator. Result is never
-// nil — the topics page does not depend on chromium / a logged-in
-// session, so the plugin no longer has a "navigator unavailable" path.
-func pickNavigator(pc *plugins.PluginContext) Navigator {
-	if pc != nil && pc.Inputs != nil {
-		if v, ok := pc.Inputs[NavigatorKey]; ok {
-			if n, ok := v.(Navigator); ok {
-				return n
-			}
-		}
-	}
-	// Prefer pc.HTTPClient (it threads the project's retryable transport
-	// + standard UA) when present. Otherwise fall back to the bare
-	// http.DefaultClient.
-	var client httpDoer
-	if pc != nil && pc.HTTPClient != nil {
-		client = pc.HTTPClient.HTTPClient()
-	} else {
-		client = http.DefaultClient
-	}
-	return NewHTTPNavigator(client, "")
+// httpNavigatorFor returns an httpNavigator on pc.HTTPClient, which
+// threads the project's retryable transport and standard UA. The topics
+// page does not depend on chromium / a logged-in session.
+func httpNavigatorFor(pc *plugins.PluginContext) Navigator {
+	return NewHTTPNavigator(pc.HTTPClient.HTTPClient(), "")
 }
 
 // pageSortParam maps the declared plugin_topics_sort values
@@ -219,22 +206,12 @@ func parseInputs(in map[string]any) topicsInputs {
 	// declared contract (#672): ParseInputs does not inject metadata
 	// defaults, so this literal IS the effective default.
 	out := topicsInputs{
-		mode:  "starred",
-		limit: 15,
-		sort:  "stars",
-	}
-	if v, ok := in["plugin_topics_mode"]; ok {
-		if s, ok := v.(string); ok && s != "" {
-			out.mode = s
-		}
+		mode:  pluginutil.ReadStringDefault(in, "plugin_topics_mode"),
+		limit: pluginutil.DefaultInt("plugin_topics_limit"),
+		sort:  pluginutil.ReadStringDefault(in, "plugin_topics_sort"),
 	}
 	if v, ok := pluginutil.ReadInt(in, "plugin_topics_limit"); ok {
 		out.limit = v
-	}
-	if v, ok := in["plugin_topics_sort"]; ok {
-		if s, ok := v.(string); ok && s != "" {
-			out.sort = s
-		}
 	}
 	return out
 }

@@ -2,6 +2,8 @@ package githubapi_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -121,4 +123,71 @@ func TestNewREST_MockedTokenPanicsOnRealGitHub(t *testing.T) {
 		}
 	}()
 	_, _ = rest.RateLimit(context.Background())
+}
+
+// TestNewREST_TrimsTrailingSlashFromBaseURL verifies a github_api_rest
+// ending in "/" does not double the slash before each request path.
+func TestNewREST_TrimsTrailingSlashFromBaseURL(t *testing.T) {
+	t.Parallel()
+	mock := githubapi.NewMockTransport()
+	mock.SetJSON("GET", "/rate_limit", `{"resources":{}}`)
+	rest, err := githubapi.NewREST(config.NewToken("ghp_aaaaa"), "https://ghe.example/", httpx.Options{
+		Transport:      mock,
+		DisableRetries: true,
+	})
+	if err != nil {
+		t.Fatalf("NewREST: %v", err)
+	}
+	if _, err := rest.RateLimit(context.Background()); err != nil {
+		t.Fatalf("RateLimit: %v", err)
+	}
+	if calls := mock.Calls(); len(calls) != 1 || calls[0].Path != "/rate_limit" {
+		t.Errorf("calls = %+v, want one GET /rate_limit", calls)
+	}
+}
+
+// TestREST_DeleteSendsAuthenticatedBodylessRequest verifies Delete sends
+// a DELETE to the path with the client's credentials and no body, and
+// hands back a refusal's status and body for the caller to read.
+func TestREST_DeleteSendsAuthenticatedBodylessRequest(t *testing.T) {
+	t.Parallel()
+	mock := githubapi.NewMockTransport()
+	mock.Set("DELETE", "/repos/o/r/git/refs/heads/feature", githubapi.MockResponse{
+		Status: http.StatusUnprocessableEntity,
+		Body:   []byte(`{"message":"Reference does not exist"}`),
+	})
+	rest := newRESTWithMock(t, mock)
+	body, resp, err := rest.Delete(context.Background(), "/repos/o/r/git/refs/heads/feature", nil)
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnprocessableEntity || string(body) != `{"message":"Reference does not exist"}` {
+		t.Errorf("status, body = %d, %s; want the 422 refusal", resp.StatusCode, body)
+	}
+	calls := mock.Calls()
+	if len(calls) != 1 || calls[0].Method != http.MethodDelete || calls[0].Path != "/repos/o/r/git/refs/heads/feature" {
+		t.Fatalf("calls = %+v, want one DELETE of the ref", calls)
+	}
+	if len(calls[0].Body) != 0 || calls[0].Header.Get("Authorization") != "token ghp_aaaaa" {
+		t.Errorf("body = %q, Authorization = %q; want no body and the token", calls[0].Body, calls[0].Header.Get("Authorization"))
+	}
+}
+
+// TestNewREST_RejectsMalformedBaseURL verifies an explicit
+// github_api_rest that names no http(s) server is an input error at
+// construction, so no request (and no token) is sent anywhere.
+func TestNewREST_RejectsMalformedBaseURL(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"/", "ghe.example/api/v3", "ftp://ghe.example", "https://", "http://[::1"} {
+		_, err := githubapi.NewREST(config.NewToken("ghp_aaaaa"), base, httpx.Options{DisableRetries: true})
+		var inputErr *xerrors.InputError
+		if !errors.As(err, &inputErr) || inputErr.Field != "github_api_rest" {
+			t.Errorf("NewREST(%q) err = %v, want a github_api_rest input error", base, err)
+		}
+	}
+	for _, base := range []string{"https://ghe.example/api/v3", "http://localhost:8080/"} {
+		if _, err := githubapi.NewREST(config.NewToken("ghp_aaaaa"), base, httpx.Options{DisableRetries: true}); err != nil {
+			t.Errorf("NewREST(%q): %v", base, err)
+		}
+	}
 }

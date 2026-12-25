@@ -1,0 +1,201 @@
+description: |
+  カードの生成と公開に共通する設定を管理し、各プラグインを並列に実行します。
+
+inputs:
+  token:
+    description: |
+      GitHub ActionsでAPI認証に使う個人アクセストークンです。
+  user:
+    description: |
+      表示対象のユーザー名または組織名です。省略するとトークンの所有者を使い、取得できない場合はリポジトリの所有者を使います。
+  repo:
+    description: |
+      表示対象のリポジトリ名です。
+  config:
+    description: |
+      チェックアウトしたワークスペース内のYAML設定ファイルを指定します。CLIの`--config`と同じ形式です。
+  committer_token:
+    description: |
+      生成結果のコミットに使うGitHubトークンです。
+  committer_branch:
+    description: |
+      生成結果を反映するブランチです。
+  committer_message:
+    description: |
+      生成結果を保存するときのコミットメッセージです。
+  committer_author:
+    description: |
+      コミットの著者名です。
+  committer_email:
+    description: |
+      コミットの著者のメールアドレスです。
+  committer_gist:
+    description: |
+      出力先のGistのIDです。
+  filename:
+    description: |
+      出力ファイルのパスです。拡張子の`*`は出力形式に応じて置き換わります。
+  output_dir:
+    description: |
+      プラグイン別に生成するSVGの保存先ディレクトリです。
+  combined:
+    description: |
+      複数のプラグインの出力を1ファイルにまとめます。
+  markdown:
+    description: |
+      Markdown出力に使うローカルのテンプレートファイルです。
+  markdown_cache:
+    description: |
+      Markdownのキャッシュを保存するパスです。
+
+      combined モードの [`config_output: markdown`](core.md#config_output) で使います。markdown 形式を持たないプラグインは SVG を `<markdown_cache>/<plugin>.svg` に書き出し、`<img>` で埋め込みます。パスは [`filename`](core.md#filename) のディレクトリ (`filename` が `-` のときは出力ディレクトリ) からの相対パスで、その外や `.git` ディレクトリの中は指定できません。[`markdown`](core.md#markdown) テンプレートを使うと、マーカーのあるセクションだけを埋め込みます。
+
+      [`output_action`](core.md#output_action) がコミットするとき、SVG は markdown ファイルと同じ1つのコミットでコミットされます。`output_action: none` ではワークスペースに書き出すだけです。per-plugin モードでは SVG は [`output_dir`](core.md#output_dir) に書き出します。
+  output_action:
+    description: |
+      生成後の処理を指定します。`none`はファイルへの書き出しだけを行います。
+  output_condition:
+    description: |
+      生成結果を反映する条件を指定します。
+  optimize:
+    description: |
+      出力に適用する最適化処理を選びます。
+  setup_community_templates:
+    description: |
+      セットアップするコミュニティテンプレートを指定します。
+  plugins_wasm:
+    description: |
+      WASMプラグインのモジュールのパスを、作業ディレクトリからの相対パスでカンマ区切りで指定します。
+  plugins_wasm_network:
+    description: |
+      有効にすると、各モジュールはマニフェストで宣言したホストにだけ HTTPS GET リクエストを送れます。モックデータの実行では、有効でもすべてのリクエストが拒否されます。無効のとき、ホストを宣言したモジュールは実行されますが、リクエストはすべて拒否され、警告が記録されます。ワークフローでのみ設定でき、`config` 入力のファイルでは設定できません。
+  plugins_wasm_private:
+    description: |
+      有効にすると、ホストを宣言していないモジュールに完全なエンベロープ (プライベートリポジトリ・非公開イベント・組み込みプラグインの結果・エラー) と、組み込みプラグインが宣言する入力 (トークンと `plugins_wasm` を除く) を渡します。無効のとき、すべてのモジュールはプライベートリポジトリの名前・非公開イベント・組み込みプラグインの結果・エラーを含まないエンベロープと、自身の `plugin_<slug>*` 入力だけを受け取ります。ホストを宣言したモジュールは、送信できてしまうため、常にプライベートなデータを受け取りません。ワークフローでのみ設定でき、`config` 入力のファイルでは設定できません。
+  template:
+    description: |
+      カードのテンプレートを選択します。
+  query:
+    description: |
+      クエリパラメーターを指定します。
+  extras_css:
+    description: |
+      テンプレートに追加するCSSです。
+  extras_js:
+    description: |
+      レンダリング時に実行する追加のJavaScriptです。
+  github_api_rest:
+    description: |
+      GitHub REST APIの接続先です。
+  github_api_graphql:
+    description: |
+      GitHub GraphQL APIの接続先です。
+  config_timezone:
+    description: |
+      日付の表示に使うタイムゾーンです。
+
+      未設定の場合、ユーザーのメトリクスは GitHub プロフィールのローカル時刻の横に表示される UTC オフセットを使います (夏時間の切り替えはありません)。プロフィールページは全プラグインのデータ取得後に読み取ります。Organization、リポジトリ、タイムゾーンを表示していないプロフィール、[`github_api_rest`](core.ja.md#github_api_rest) か [`github_api_graphql`](core.ja.md#github_api_graphql) が GitHub Enterprise Server を指す実行では UTC を使います。ページの取得に失敗した場合も UTC になり、日付や habits のチャートが変わるため、プロフィールのオフセットを使った実行では `config_timezone` の設定を勧める警告をログに出します。この検出と警告を無効にするには `UTC` を設定します。
+
+      [タイムゾーン名の一覧](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)の名前か、`UTC+05:30` のような固定オフセット (`UTC-12:00` から `UTC+14:00` まで) を指定します。1 時間単位でないプロフィールのオフセットには、警告がこの形式を提案します。
+  config_locale_datetime:
+    description: |
+      日付と時刻の表示に使うロケールです。
+  config_order:
+    description: |
+      プラグインの表示順を指定します。
+  config_twemoji:
+    description: |
+      絵文字にTwemojiを使います。
+  config_gemoji:
+    description: |
+      GitHub独自の絵文字を使います。
+  config_octicon:
+    description: |
+      GitHubのOcticonsを使います。
+  config_display:
+    description: |
+      画像の表示幅を指定します。
+  config_animations:
+    description: |
+      CSSアニメーションを有効にします。
+  config_base64:
+    description: |
+      画像をBase64に変換して埋め込みます。
+  config_padding:
+    description: |
+      出力の周囲に余白を追加します。
+  config_rate_limit_guard:
+    description: |
+      起動時にGitHub APIの利用枠の残量を確認します。
+  config_output:
+    description: |
+      出力形式を選びます。`classic`ではSVG、PNG、JPEG、JSON、YAML、Markdownを使えます。
+  retries:
+    description: |
+      レンダリング失敗時の再試行回数です。
+  retries_delay:
+    description: |
+      レンダリングを再試行するまでの待ち時間（秒）です。
+  retries_output_action:
+    description: |
+      生成結果の公開に失敗したときの再試行回数です。
+  retries_delay_output_action:
+    description: |
+      公開を再試行するまでの待ち時間（秒）です。
+  clean_workflows:
+    description: |
+      過去のワークフローのジョブを削除します。
+  delay:
+    description: |
+      ジョブの開始を遅らせます。
+  quota_required_rest:
+    description: |
+      実行に必要なREST APIの残りリクエスト数です。
+  quota_required_graphql:
+    description: |
+      実行に必要なGraphQL APIの残りポイント数です。
+  quota_required_search:
+    description: |
+      実行に必要な検索APIの残りリクエスト数です。
+  notice_releases:
+    description: |
+      新しいリリースを通知します。
+  repositories_private:
+    description: |
+      非公開リポジトリを表示する（`show`）、名前を伏せて集計する（`hide`）、集計から除外する（`exclude`）のいずれかを選びます。
+  repositories_skipped:
+    description: |
+      各プラグインで共通して除外するリポジトリを指定します。
+  users_ignored:
+    description: |
+      各プラグインで共通して除外するユーザーを指定します。
+  commits_authoring:
+    description: |
+      コミットの作成に使った識別子です。過去に使った名前、姓、ユーザー名、メールアドレスを指定すると、一部のプラグインでコミットの所有者を判定できます。
+  use_prebuilt_image:
+    description: |
+      ビルド済みのDockerイメージを使います。
+  plugins_errors_fatal:
+    description: |
+      プラグインでエラーが発生した場合に、実行全体を失敗として扱います。
+  debug:
+    description: |
+      デバッグモードを有効にします。
+  verify:
+    description: |
+      SVGの妥当性を検証します。
+  debug_flags:
+    description: |
+      デバッグ用のフラグを指定します。
+  debug_print:
+    description: |
+      出力をコンソールに表示します。
+  dryrun:
+    description: |
+      ファイルへの書き込みと公開を省き、生成処理を試します。
+  experimental_features:
+    description: |
+      有効にする実験的機能を指定します。
+  use_mocked_data:
+    description: |
+      実際のAPIを呼び出さずにテスト用データを使います。

@@ -11,6 +11,8 @@ import "time"
 //
 // Field names mirror upstream `template.mjs:13-21` semantics.
 type Repo struct {
+	// NodeID is the GraphQL node ID, `repository.id`.
+	NodeID string
 	// Owner is the repository owner's login (the part before `/` in
 	// `<owner>/<name>`).
 	Owner string
@@ -27,6 +29,8 @@ type Repo struct {
 	// DiskUsageKB is `repository.diskUsage` (KiB, GitHub GraphQL
 	// convention) — backs the base.header "N MB used" field (#464).
 	DiskUsageKB int
+	// Releases is `repository.releases.totalCount`.
+	Releases int
 	// Deployments is `repository.deployments.totalCount` — backs the
 	// base.header "Deployed N times" field (#464).
 	Deployments int
@@ -63,6 +67,9 @@ type Repo struct {
 	// IsArchived flips on for archived repos so partials can either
 	// surface a badge or quietly skip the activity section.
 	IsArchived bool
+	// IsPrivate is set for a private repository. A WASM plugin that can
+	// reach the network gets no envelope repo for one.
+	IsPrivate bool
 	// SponsorshipsAsMaintainer mirrors `template.mjs:21` —
 	// `data.repo.sponsorshipsAsMaintainer = data.user.sponsorshipsAsMaintainer`.
 	// Copied from the user payload by the base plugin.

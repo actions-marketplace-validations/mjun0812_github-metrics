@@ -39,22 +39,28 @@ func registerErrorPlugin(t *testing.T, name string, err error) {
 }
 
 // TestEngine_DieTrueShortCircuits is US5 AS5: when Die == true and a
-// plugin returns an error, Compute MUST surface that error and stop.
+// plugin returns an error, Compute MUST surface that error and stop,
+// before the deferred fixups spend any requests.
 func TestEngine_DieTrueShortCircuits(t *testing.T) {
 	want := errors.New("simulated upstream outage")
 	registerErrorPlugin(t, "stub-die", want)
 
-	deps, _ := newEngineDeps(t, map[string]string{
+	deps, fixture := newEngineDeps(t, map[string]string{
 		"User":             userOctocat,
 		"UserRepositories": userRepositories250,
 	})
 	_, err := engine.Compute(context.Background(), engine.Request{
-		Login:    "octocat",
-		Template: "noop",
-		Die:      true,
+		Login:  "octocat",
+		Format: "json",
+		Die:    true,
 	}, deps)
 	if err == nil {
 		t.Fatalf("Die=true should have surfaced the plugin error")
+	}
+	for _, op := range []string{"UserRepositories", "UserWatching", "UserStarredNames"} {
+		if got := fixture.opCalls(op); got != 0 {
+			t.Errorf("%s requested %d times, want none once die ends the request", op, got)
+		}
 	}
 	if !errors.Is(err, want) {
 		t.Errorf("expected wrapped error to chain to original, got %v", err)
@@ -81,10 +87,9 @@ func TestEngine_BaseProviderFailureSurfaces(t *testing.T) {
 	t.Run("collected", func(t *testing.T) {
 		deps, _ := newEngineDeps(t, failingAggregate)
 		res, err := engine.Compute(context.Background(), engine.Request{
-			Login:    "octocat",
-			Template: "noop",
-			Inputs:   baseInputs,
-			Die:      false,
+			Login:  "octocat",
+			Inputs: baseInputs,
+			Die:    false,
 		}, deps)
 		if err != nil {
 			t.Fatalf("Die=false should not surface plugin errors: %v", err)
@@ -97,10 +102,9 @@ func TestEngine_BaseProviderFailureSurfaces(t *testing.T) {
 	t.Run("fatal", func(t *testing.T) {
 		deps, _ := newEngineDeps(t, failingAggregate)
 		_, err := engine.Compute(context.Background(), engine.Request{
-			Login:    "octocat",
-			Template: "noop",
-			Inputs:   baseInputs,
-			Die:      true,
+			Login:  "octocat",
+			Inputs: baseInputs,
+			Die:    true,
 		}, deps)
 		if err == nil {
 			t.Fatalf("plugins_errors_fatal should abort the run on a base Provider failure")
@@ -120,9 +124,8 @@ func TestEngine_DieFalseCollectsErrors(t *testing.T) {
 		"UserRepositories": userRepositories250,
 	})
 	res, err := engine.Compute(context.Background(), engine.Request{
-		Login:    "octocat",
-		Template: "noop",
-		Die:      false,
+		Login: "octocat",
+		Die:   false,
 	}, deps)
 	if err != nil {
 		t.Fatalf("Die=false should not surface plugin errors as the outer return: %v", err)

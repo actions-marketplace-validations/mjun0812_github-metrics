@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
@@ -46,8 +48,10 @@ func runWith(t *testing.T, repos []plugins.Repository, inputs map[string]any) *l
 	data := plugins.NewData()
 	data.Computed.RepositoryList = repos
 	pc := &plugins.PluginContext{
-		Inputs: inputs,
-		Data:   data,
+		Inputs:   inputs,
+		Data:     data,
+		Provider: dataprovidertest.FromData(data),
+		Now:      time.Now,
 	}
 	out, err := languages.Plugin.Run(context.Background(), pc)
 	if err != nil {
@@ -76,6 +80,7 @@ func TestRun_RepositoriesErrorRecorded(t *testing.T) {
 		Inputs:   map[string]any{"plugin_languages": true, "user": "octocat"},
 		Data:     data,
 		Provider: mock,
+		Now:      time.Now,
 	}
 	if _, err := languages.Plugin.Run(context.Background(), pc); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -125,6 +130,17 @@ func TestRun_Normal(t *testing.T) {
 	}
 }
 
+// TestRun_LimitZero — plugin_languages_limit 0 lists every language, as
+// upstream, leaving nothing for "Other".
+func TestRun_LimitZero(t *testing.T) {
+	t.Parallel()
+	all := runWith(t, octocatRepos(), map[string]any{"plugin_languages": true, "plugin_languages_limit": 100})
+	result := runWith(t, octocatRepos(), map[string]any{"plugin_languages": true, "plugin_languages_limit": 0})
+	if len(result.Favorites) == 0 || len(result.Favorites) != len(all.Favorites) || result.Other.Size != 0 {
+		t.Errorf("Favorites len = %d, Other.Size = %d; want all %d languages and no Other", len(result.Favorites), result.Other.Size, len(all.Favorites))
+	}
+}
+
 // TestRun_LimitOtherAggregation forces limit=3 and asserts the 4th+
 // languages collapse into "Other" with the correct cumulative size.
 func TestRun_LimitOtherAggregation(t *testing.T) {
@@ -132,6 +148,7 @@ func TestRun_LimitOtherAggregation(t *testing.T) {
 	r := runWith(t, octocatRepos(), map[string]any{
 		"plugin_languages":       true,
 		"plugin_languages_limit": 3,
+		"plugin_languages_other": true,
 	})
 	if r.Skipped {
 		t.Fatalf("unexpected Skipped: %+v", r)
@@ -211,8 +228,8 @@ func TestRun_PluginDisabled(t *testing.T) {
 	if !r.Skipped {
 		t.Errorf("Skipped = false, want true; result=%+v", r)
 	}
-	if r.SkippedReason != "plugin_languages not enabled" {
-		t.Errorf("SkippedReason = %q, want %q", r.SkippedReason, "plugin_languages not enabled")
+	if r.SkippedReason != plugins.SkipReasonDisabled {
+		t.Errorf("SkippedReason = %q, want %q", r.SkippedReason, plugins.SkipReasonDisabled)
 	}
 	if len(r.Favorites) != 0 {
 		t.Errorf("Favorites len = %d, want 0", len(r.Favorites))
@@ -227,6 +244,7 @@ func TestRun_Ignored(t *testing.T) {
 		"plugin_languages":         true,
 		"plugin_languages_ignored": "Markdown",
 		"plugin_languages_limit":   3,
+		"plugin_languages_other":   true,
 	})
 	if r.Skipped {
 		t.Fatalf("unexpected Skipped: %+v", r)
@@ -268,5 +286,29 @@ func TestRun_SkippedRepositories(t *testing.T) {
 				t.Errorf("favorites = %v, want %v (octocat/alpha only)", got, want)
 			}
 		})
+	}
+}
+
+// TestRun_CountsForksInList — languages uses the repository list as the
+// provider leaves it, which keeps forks only when repositories_forks is
+// set; plugin_repositories_forks does not change it.
+func TestRun_CountsForksInList(t *testing.T) {
+	t.Parallel()
+	repos := []plugins.Repository{
+		{NameWithOwner: "octocat/own", Languages: []plugins.LanguageStat{{Name: "Go", Size: 100}}},
+		{NameWithOwner: "octocat/fork", IsFork: true, Languages: []plugins.LanguageStat{{Name: "Rust", Size: 50}}},
+	}
+	for _, in := range []map[string]any{
+		{"plugin_languages": true},
+		{"plugin_languages": true, "plugin_repositories_forks": false},
+	} {
+		r := runWith(t, repos, in)
+		names := make([]string, 0, len(r.Favorites))
+		for _, f := range r.Favorites {
+			names = append(names, f.Name)
+		}
+		if !slices.Contains(names, "Rust") {
+			t.Errorf("inputs %v: favorites %v, want the fork's Rust counted", in, names)
+		}
 	}
 }

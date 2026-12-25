@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/mjun0812/github-metrics/assets"
+	"github.com/mjun0812/github-metrics/internal/markdown"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
 	"github.com/mjun0812/github-metrics/internal/templates/classic/partials"
@@ -105,9 +107,6 @@ func (t *classicTemplate) Check(_ map[string]any, account, format string) error 
 //  3. Open <svg width="480" height="<sum>" viewBox="0 0 480 <sum>">
 //     with the fonts / style blocks, then the translated sections.
 func (t *classicTemplate) Run(ctx context.Context, pc *templates.PartialContext) (string, error) {
-	if pc == nil {
-		return "", fmt.Errorf("classic: nil PartialContext")
-	}
 	if err := t.styles.Load(t.fsys); err != nil {
 		return "", err
 	}
@@ -161,17 +160,7 @@ func (t *classicTemplate) Run(ctx context.Context, pc *templates.PartialContext)
 				continue
 			}
 		}
-		// Plugin result must exist and not be Skipped. We use the
-		// minimal SkippableResult interface so the dispatcher does not
-		// need a hard dependency on every plugin's Result type.
-		if pc.Data == nil {
-			continue
-		}
-		raw, present := pc.Data.GetPlugin(slug)
-		if !present || raw == nil {
-			continue
-		}
-		if sr, ok := raw.(interface{ IsSkipped() bool }); ok && sr.IsSkipped() {
+		if !pluginResultReady(pc, slug) {
 			continue
 		}
 		fn, ok := partials.Lookup("plugin." + slug)
@@ -199,6 +188,10 @@ func (t *classicTemplate) Run(ctx context.Context, pc *templates.PartialContext)
 		})
 	}
 
+	// External plugins (WASM plugins) render their own sections, after
+	// the registered plugins.
+	sections = append(sections, chrome.ExternalSections(ctx, pc)...)
+
 	if footer, h := chrome.MetadataFooter(pc, baseSections, chrome.FooterOpts{IncludePrivateNotice: true}); footer != "" {
 		sections = append(sections, chrome.StackedSection{Markup: footer, Height: h})
 	}
@@ -224,6 +217,38 @@ func (t *classicTemplate) Run(ctx context.Context, pc *templates.PartialContext)
 	b.WriteString(body)
 	b.WriteString(`</svg>`)
 	return b.String(), nil
+}
+
+// pluginResultReady reports whether the plugin slug has a result that
+// is present and not Skipped. It uses the minimal IsSkipped interface
+// so the dispatcher does not need a hard dependency on every plugin's
+// Result type.
+func pluginResultReady(pc *templates.PartialContext, slug string) bool {
+	raw, present := pc.Data.GetPlugin(slug)
+	if !present || raw == nil {
+		return false
+	}
+	if sr, ok := raw.(interface{ IsSkipped() bool }); ok && sr.IsSkipped() {
+		return false
+	}
+	return true
+}
+
+// RunMarkdown renders the "markdown" output format (docs/scope.md
+// §2.3): the enabled plugins in [partials.PluginPartialOrder], then
+// the external plugins, each through its markdown partial or renderer
+// or embedded as its per-plugin SVG. The chrome sections have no
+// markdown form and are not rendered.
+func (t *classicTemplate) RunMarkdown(ctx context.Context, pc *templates.PartialContext, opts templates.MarkdownOptions) (string, []string, error) {
+	enabled := func(slug string) bool {
+		return chrome.TruthyInput(pc.Inputs, "plugin_"+slug) && pluginResultReady(pc, slug)
+	}
+	order := slices.Concat(partials.PluginPartialOrder, pc.Data.ExternalPlugins())
+	sections, omitted, err := markdown.Render(ctx, pc, order, enabled, opts.SVGPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("classic: %w", err)
+	}
+	return markdown.Assemble(sections, opts.Template), omitted, nil
 }
 
 // partialEnabledByBase reports whether the named partial should be

@@ -14,15 +14,13 @@ import (
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
+	"github.com/mjun0812/github-metrics/internal/metadata"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
 
 // Name is the canonical plugin slug.
 const Name = "notable"
-
-// defaultLimit caps the number of aggregated contributions rendered.
-const defaultLimit = 5
 
 // notablePageSize is the per-page count requested from
 // repositoriesContributedTo (upstream defaults to 100 via
@@ -89,6 +87,17 @@ type NotableContrib struct {
 	Pulls      int     `json:"pulls,omitempty"`
 	Maintainer bool    `json:"maintainer,omitempty"`
 	Percentage float64 `json:"percentage,omitempty"`
+
+	// repos lists the public repositories the entry aggregates, in
+	// fetch (stargazers) order, for the markdown output's links. It is
+	// left out of the JSON output, which mirrors upstream.
+	repos []repoRef
+}
+
+// repoRef is one public repository behind a notable entry.
+type repoRef struct {
+	nameWithOwner string
+	stars         int
 }
 
 // notableRepoNode is the generated GraphQL node type for one
@@ -99,19 +108,22 @@ type notableRepoNode = githubapi.UserNotableUserRepositoriesContributedToReposit
 // the notable plugin. It honors the upstream owner-type / self /
 // contribution-type / repository-label inputs (issue #447).
 func (p *notablePlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	indepth := pluginutil.Truthy(pc.Inputs["plugin_notable_indepth"])
 	base := &Result{List: []NotableContrib{}}
+	if !pluginutil.Truthy(pc.Inputs["plugin_notable"]) {
+		base.Skipped = true
+		base.SkippedReason = plugins.SkipReasonDisabled
+		return base, nil
+	}
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		base.Skipped = true
 		base.SkippedReason = reason
 		return base, nil
 	}
-	if pc.GraphQL == nil || !pluginutil.Truthy(pc.Inputs["plugin_notable"]) {
+	// repositoriesContributedTo exists for users only.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
 		base.Skipped = true
-		base.SkippedReason = "GraphQL client unavailable"
+		base.SkippedReason = reason
 		return base, nil
 	}
 	login := pluginutil.LoginFromInputs(pc.Inputs)
@@ -126,14 +138,17 @@ func (p *notablePlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any
 	types := contributionTypes(pc.Inputs) // default [COMMIT]
 	useHandle := pluginutil.Truthy(pc.Inputs["plugin_notable_repositories"])
 	skipped := pluginutil.ReadSkippedRepos(pc.Inputs, "plugin_notable_skipped")
-	filter := stringInput(pc.Inputs, "plugin_notable_filter")
-	limit := notableLimit(pc.Inputs)
-	// repositories_skip_private (#656) is a cross-plugin filter;
+	filter := pluginutil.ReadStringDefault(pc.Inputs, "plugin_notable_filter")
+	// 0 renders every contribution fetched, up to the page cap the
+	// input's max sets, as upstream, which has no limit, renders them
+	// all; collectNotable reads any limit below 1 that way.
+	limit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_notable_limit")
 	// repositoriesContributedTo is fetched here (not via the provider
-	// repo list), so the node-level isPrivate check happens locally.
-	skipPrivate := pluginutil.Truthy(pc.Inputs["repositories_skip_private"])
+	// repo list) and only lists contributions, so hide and exclude both
+	// drop private nodes as they are fetched.
+	hidePrivate := pluginutil.HidePrivate(pc.Inputs)
 
-	nodes, truncated, err := fetchNotableRepos(ctx, pc.GraphQL, login, types, &self)
+	nodes, truncated, err := fetchNotableRepos(ctx, pc.GraphQL, login, types, &self, hidePrivate)
 	if err != nil {
 		base.Skipped = true
 		base.SkippedReason = "GraphQL fetch failed"
@@ -145,27 +160,30 @@ func (p *notablePlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any
 		// operators can distinguish a complete list from a page-capped one.
 		pc.Data.AppendError(fmt.Errorf("notable: contributions beyond %d repositories unavailable (page cap reached)", notableMaxPages*notablePageSize))
 	}
-	base.List = collectNotable(nodes, indepth, from, useHandle, skipped, filter, limit, skipPrivate)
+	base.List = collectNotable(nodes, indepth, from, useHandle, skipped, filter, limit)
 	return base, nil
 }
 
 // notableMaxPages caps how many repositoriesContributedTo pages the
 // plugin walks so a user with thousands of contributions cannot spin an
-// unbounded fetch loop. 10 pages * notablePageSize (100) = 1000 repos,
-// far beyond any realistic notable render (default limit 5).
-const notableMaxPages = 10
+// unbounded fetch loop: it is the pages of notablePageSize that
+// plugin_notable_limit's metadata.yml max allows, which a
+// plugin_notable_limit of 0 renders.
+var notableMaxPages = int(*metadata.Inputs()["plugin_notable_limit"].Max) / notablePageSize
 
 // fetchNotableRepos walks repositoriesContributedTo (ordered by
 // STARGAZERS DESC) following pageInfo.hasNextPage / endCursor, mirroring
 // upstream source/plugins/notable/index.mjs's do-while paging. It stops
 // at the last page or notableMaxPages, whichever comes first; truncated
-// reports the cap-hit case (more pages remained unfetched).
+// reports the cap-hit case (more pages remained unfetched). With
+// hidePrivate, private repositories are left out.
 func fetchNotableRepos(
 	ctx context.Context,
 	gql *githubapi.GraphQL,
 	login string,
 	types []githubapi.RepositoryContributionType,
 	self *bool,
+	hidePrivate bool,
 ) (nodes []*notableRepoNode, truncated bool, err error) {
 	var cursor *string
 	for page := 0; page < notableMaxPages; page++ {
@@ -177,7 +195,12 @@ func fetchNotableRepos(
 			return nodes, false, nil
 		}
 		conn := resp.User.RepositoriesContributedTo
-		nodes = append(nodes, conn.Nodes...)
+		for _, node := range conn.Nodes {
+			if node != nil && hidePrivate && node.IsPrivate {
+				continue
+			}
+			nodes = append(nodes, node)
+		}
 		if conn.PageInfo == nil || !conn.PageInfo.HasNextPage || conn.PageInfo.EndCursor == nil {
 			return nodes, false, nil
 		}
@@ -191,10 +214,9 @@ func collectNotable(
 	indepth bool,
 	from string,
 	useHandle bool,
-	skipped map[string]struct{},
+	skipped pluginutil.SkippedRepos,
 	filter string,
 	limit int,
-	skipPrivate bool,
 ) []NotableContrib {
 	// Aggregate by chip key (owner segment by default, full handle when
 	// plugin_notable_repositories is enabled), mirroring upstream's
@@ -203,67 +225,65 @@ func collectNotable(
 	order := make([]string, 0, len(nodes))
 	byKey := make(map[string]*NotableContrib, len(nodes))
 
-	for _, n := range nodes {
-		if n == nil {
-			continue
-		}
-		// repositories_skip_private: drop private contributions entirely.
-		if skipPrivate && n.IsPrivate {
+	for _, node := range nodes {
+		if node == nil {
 			continue
 		}
 		// from filter: all / organization / user via isInOrganization.
-		if !ownerTypeMatches(from, n.IsInOrganization) {
+		if !ownerTypeMatches(from, node.IsInOrganization) {
 			continue
 		}
 		// skipped filter: drop repositories by name or owner/repo handle.
-		if pluginutil.RepoInSet(n.NameWithOwner, skipped) {
+		if skipped.Has(node.NameWithOwner) {
 			continue
 		}
 		if filter != "" && !matchFilter(filter, map[string]any{
-			"name":     n.NameWithOwner,
-			"user":     notableOwnerLogin(n),
-			"stars":    n.StargazerCount,
-			"watchers": watcherCount(n),
-			"forks":    n.ForkCount,
+			"name":     node.NameWithOwner,
+			"user":     notableOwnerLogin(node),
+			"stars":    node.StargazerCount,
+			"watchers": watcherCount(node),
+			"forks":    node.ForkCount,
 		}) {
 			continue
 		}
 
-		owner := notableOwnerLogin(n)
+		owner := notableOwnerLogin(node)
 		key := owner
 		if useHandle {
-			key = n.NameWithOwner
+			key = node.NameWithOwner
 		}
 		if existing, ok := byKey[key]; ok {
+			existing.repos = appendPublicRepo(existing.repos, node)
 			if indepth {
-				existing.Commits += notableCommitCount(n.DefaultBranchRef)
-				existing.Issues += issueCount(n)
-				existing.Pulls += pullCount(n)
+				existing.Commits += notableCommitCount(node.DefaultBranchRef)
+				existing.Issues += issueCount(node)
+				existing.Pulls += pullCount(node)
 			}
 			continue
 		}
 
 		desc := ""
-		if n.Description != nil {
-			desc = *n.Description
+		if node.Description != nil {
+			desc = *node.Description
 		}
 		contrib := NotableContrib{
 			Name:           key,
-			AvatarURL:      notableOwnerAvatar(n),
-			Organization:   n.IsInOrganization,
+			AvatarURL:      notableOwnerAvatar(node),
+			Organization:   node.IsInOrganization,
 			Login:          owner,
-			Repo:           n.NameWithOwner,
-			Title:          n.NameWithOwner,
+			Repo:           node.NameWithOwner,
+			Title:          node.NameWithOwner,
 			Type:           "owner",
 			Indepth:        indepth,
 			Description:    desc,
-			StargazerCount: n.StargazerCount,
-			ForkCount:      n.ForkCount,
+			StargazerCount: node.StargazerCount,
+			ForkCount:      node.ForkCount,
+			repos:          appendPublicRepo(nil, node),
 		}
 		if indepth {
-			contrib.Commits = notableCommitCount(n.DefaultBranchRef)
-			contrib.Issues = issueCount(n)
-			contrib.Pulls = pullCount(n)
+			contrib.Commits = notableCommitCount(node.DefaultBranchRef)
+			contrib.Issues = issueCount(node)
+			contrib.Pulls = pullCount(node)
 		}
 		byKey[key] = &contrib
 		order = append(order, key)
@@ -282,6 +302,15 @@ func collectNotable(
 	return out
 }
 
+// appendPublicRepo appends node to repos unless it is private, so the
+// markdown output never names a private repository.
+func appendPublicRepo(repos []repoRef, node *notableRepoNode) []repoRef {
+	if node.IsPrivate {
+		return repos
+	}
+	return append(repos, repoRef{nameWithOwner: node.NameWithOwner, stars: node.StargazerCount})
+}
+
 // sortIndepth mirrors upstream's indepth ordering: maintainers first,
 // then by descending contribution percentage. A stable sort keeps the
 // underlying STARGAZERS-DESC order for ties.
@@ -296,12 +325,12 @@ func sortIndepth(list []NotableContrib) {
 
 // ownerTypeFilter reads plugin_notable_from (default "organization").
 func ownerTypeFilter(in map[string]any) string {
-	v := strings.ToLower(strings.TrimSpace(stringInput(in, "plugin_notable_from")))
+	v := strings.ToLower(strings.TrimSpace(pluginutil.ReadStringDefault(in, "plugin_notable_from")))
 	switch v {
 	case "all", "organization", "user":
 		return v
 	default:
-		return "organization"
+		return pluginutil.DefaultString("plugin_notable_from")
 	}
 }
 
@@ -328,55 +357,34 @@ func includeSelf(in map[string]any) bool {
 func contributionTypes(in map[string]any) []githubapi.RepositoryContributionType {
 	// ReadCSV normalizes every input shape — comma string (INPUT_* env),
 	// []string (YAML config), and []any (INPUTS JSON, #664).
-	raw := strings.Join(pluginutil.ReadCSV(in, "plugin_notable_types"), ",")
-	if raw == "" {
-		raw = "commit"
+	raw := pluginutil.ReadCSV(in, "plugin_notable_types")
+	if len(raw) == 0 {
+		raw = pluginutil.DefaultCSV("plugin_notable_types")
 	}
 	out := make([]githubapi.RepositoryContributionType, 0, 3)
 	seen := make(map[githubapi.RepositoryContributionType]struct{}, 3)
-	for _, tok := range strings.Split(raw, ",") {
-		var t githubapi.RepositoryContributionType
+	for _, tok := range raw {
+		var contribType githubapi.RepositoryContributionType
 		switch strings.ToLower(strings.TrimSpace(tok)) {
 		case "commit":
-			t = githubapi.RepositoryContributionTypeCommit
+			contribType = githubapi.RepositoryContributionTypeCommit
 		case "pull_request":
-			t = githubapi.RepositoryContributionTypePullRequest
+			contribType = githubapi.RepositoryContributionTypePullRequest
 		case "issue":
-			t = githubapi.RepositoryContributionTypeIssue
+			contribType = githubapi.RepositoryContributionTypeIssue
 		default:
 			continue
 		}
-		if _, dup := seen[t]; dup {
+		if _, dup := seen[contribType]; dup {
 			continue
 		}
-		seen[t] = struct{}{}
-		out = append(out, t)
+		seen[contribType] = struct{}{}
+		out = append(out, contribType)
 	}
 	if len(out) == 0 {
 		out = append(out, githubapi.RepositoryContributionTypeCommit)
 	}
 	return out
-}
-
-// notableLimit reads plugin_notable_limit (default 5). ReadInt handles
-// the string / float64 shapes that INPUT_* env and INPUTS JSON deliver
-// (#661) — a bare v.(int) only ever matched YAML-config values.
-func notableLimit(in map[string]any) int {
-	if n, ok := pluginutil.ReadInt(in, "plugin_notable_limit"); ok && n > 0 {
-		return n
-	}
-	return defaultLimit
-}
-
-// stringInput returns the string value for key, or "".
-func stringInput(in map[string]any, key string) string {
-	if in == nil {
-		return ""
-	}
-	if v, ok := in[key].(string); ok {
-		return v
-	}
-	return ""
 }
 
 func notableOwnerLogin(n *notableRepoNode) string {

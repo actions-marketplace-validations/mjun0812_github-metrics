@@ -14,6 +14,16 @@ coverage.out
 # M6 cross-compile output
 /dist/
 
+# resvg built to WebAssembly by scripts/build-resvg-wasm.sh (`mise run
+# resvg-wasm`) and embedded into the Go binaries.
+/internal/wasm/resvg/*
+!/internal/wasm/resvg/.gitkeep
+
+# Download caches of the build scripts (scripts/build-geonames.sh,
+# scripts/build-resvg-wasm.sh): the GeoNames dump, the resvg crate
+# download and the cargo build cache.
+/.cache/
+
 # Asset generation toolchain (M3: @primer/octicons drives gen-octicons,
 # but the resolved tree must not enter git history — only the generated
 # assets/octicons/data.json is committed).
@@ -37,3 +47,7 @@ tmp/
 # Editor / OS
 .DS_Store
 *.swp
+
+# Local download cache of tools run from the checkout. Anchored to the
+# root so a markdown_cache directory under docs/ stays tracked.
+/.cache/

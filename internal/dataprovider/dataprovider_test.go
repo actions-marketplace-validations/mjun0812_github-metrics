@@ -20,6 +20,7 @@ import (
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
 	"github.com/mjun0812/github-metrics/internal/plugins"
+	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
 // countingTransport is a tiny http.RoundTripper that tallies hits
@@ -118,7 +119,7 @@ func newProviderWith(t *testing.T, transport http.RoundTripper) *dataprovider.Pr
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
-	return dataprovider.New("octocat", "", gql, nil, nil, dataprovider.Options{})
+	return dataprovider.New("octocat", "", gql, mocks.NewEmptyREST(t), nil, dataprovider.Options{})
 }
 
 // newProviderWithRepo is newProviderWith but in repository-template mode
@@ -134,7 +135,7 @@ func newProviderWithRepo(t *testing.T, repo string, transport http.RoundTripper)
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
-	return dataprovider.New("octocat", repo, gql, nil, nil, dataprovider.Options{SkipPrivate: true})
+	return dataprovider.New("octocat", repo, gql, mocks.NewEmptyREST(t), nil, dataprovider.Options{SkipPrivate: true})
 }
 
 // newProviderWithOpts is newProviderWith but with an explicit Options
@@ -148,7 +149,7 @@ func newProviderWithOpts(t *testing.T, transport http.RoundTripper, opts datapro
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
-	return dataprovider.New("octocat", "", gql, nil, nil, opts)
+	return dataprovider.New("octocat", "", gql, mocks.NewEmptyREST(t), nil, opts)
 }
 
 const userResponseBody = `{
@@ -517,7 +518,7 @@ func TestProvider_RepositorySummary_IncludesIssuesAndPullRequests(t *testing.T) 
 	tr := newCountingTransport()
 	tr.setResponse("User", userResponseBody)
 	tr.setResponse("UserRepositories", userRepositoriesResponseBody)
-	p := newProviderWith(t, tr)
+	p := newProviderWithOpts(t, tr, dataprovider.Options{IncludeForks: true})
 
 	summary, err := p.RepositorySummary(context.Background())
 	if err != nil {
@@ -535,9 +536,48 @@ func TestProvider_RepositorySummary_IncludesIssuesAndPullRequests(t *testing.T) 
 	}
 }
 
+// TestProvider_Forks follows upstream's repositories_forks: forks stay
+// out of Repositories and every RepositorySummary total unless
+// IncludeForks is set, while AllRepositories always has them.
+func TestProvider_Forks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		include                             bool
+		repos, count, stars, issues, forked int
+	}{
+		{false, 1, 1, 10, 5, 0},
+		{true, 2, 2, 30, 7, 1},
+	} {
+		tr := newCountingTransport()
+		tr.setResponse("User", userResponseBody)
+		tr.setResponse("UserRepositories", userRepositoriesResponseBody)
+		p := newProviderWithOpts(t, tr, dataprovider.Options{IncludeForks: tc.include})
+		ctx := context.Background()
+		repos, err := p.Repositories(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := p.AllRepositories(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary, err := p.RepositorySummary(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(repos) != tc.repos || len(all) != 2 {
+			t.Errorf("include=%v: %d repositories, %d in all; want %d and 2", tc.include, len(repos), len(all), tc.repos)
+		}
+		if summary.Count != tc.count || summary.Stargazers != tc.stars || summary.Issues != tc.issues || summary.Forked != tc.forked {
+			t.Errorf("include=%v: count %d stars %d issues %d forked %d; want %d %d %d %d",
+				tc.include, summary.Count, summary.Stargazers, summary.Issues, summary.Forked, tc.count, tc.stars, tc.issues, tc.forked)
+		}
+	}
+}
+
 // userRepositoriesSkipPrivateFixture is a four-node paging fixture
-// (2 public + 2 private) used by the repositories_skip_private (#656)
-// tests. Each node carries a distinct stargazerCount so the filter's
+// (2 public + 2 private) used by the SkipPrivate
+// (repositories_private: exclude) tests. Each node carries a distinct stargazerCount so the filter's
 // effect on the aggregate (RepositorySummary.Stargazers) is observable
 // and not just a list-length comparison.
 const userRepositoriesSkipPrivateFixture = `{
@@ -548,7 +588,7 @@ const userRepositoriesSkipPrivateFixture = `{
         "pageInfo": {"hasNextPage": false, "endCursor": null},
         "nodes": [
           {
-            "databaseId": 1, "id": "R1", "name": "pub-a",
+            "fullDatabaseId": "1", "id": "R1", "name": "pub-a",
             "nameWithOwner": "octocat/pub-a", "description": null,
             "url": "https://example.invalid/pub-a",
             "isPrivate": false, "isFork": false,
@@ -563,7 +603,7 @@ const userRepositoriesSkipPrivateFixture = `{
             "deployments": {"totalCount": 0}, "licenseInfo": null
           },
           {
-            "databaseId": 2, "id": "R2", "name": "priv-a",
+            "fullDatabaseId": "2", "id": "R2", "name": "priv-a",
             "nameWithOwner": "octocat/priv-a", "description": null,
             "url": "https://example.invalid/priv-a",
             "isPrivate": true, "isFork": false,
@@ -578,7 +618,7 @@ const userRepositoriesSkipPrivateFixture = `{
             "deployments": {"totalCount": 0}, "licenseInfo": null
           },
           {
-            "databaseId": 3, "id": "R3", "name": "pub-b",
+            "fullDatabaseId": "3", "id": "R3", "name": "pub-b",
             "nameWithOwner": "octocat/pub-b", "description": null,
             "url": "https://example.invalid/pub-b",
             "isPrivate": false, "isFork": false,
@@ -593,7 +633,7 @@ const userRepositoriesSkipPrivateFixture = `{
             "deployments": {"totalCount": 0}, "licenseInfo": null
           },
           {
-            "databaseId": 4, "id": "R4", "name": "priv-b",
+            "fullDatabaseId": "4", "id": "R4", "name": "priv-b",
             "nameWithOwner": "octocat/priv-b", "description": null,
             "url": "https://example.invalid/priv-b",
             "isPrivate": true, "isFork": false,
@@ -613,8 +653,8 @@ const userRepositoriesSkipPrivateFixture = `{
   }
 }`
 
-// TestProvider_SkipPrivate_FiltersFromList guards the
-// repositories_skip_private (#656) acceptance: when the flag is on, the
+// TestProvider_SkipPrivate_FiltersFromList guards
+// repositories_private: exclude: when SkipPrivate is on, the
 // account-wide paging fetch drops isPrivate nodes before they reach the
 // repoPagingState accumulator, so both Repositories() and the aggregates
 // in RepositorySummary() reflect the public-only subset.
@@ -636,6 +676,15 @@ func TestProvider_SkipPrivate_FiltersFromList(t *testing.T) {
 		if strings.Contains(r.NameWithOwner, "priv-") {
 			t.Errorf("private repo %q leaked into Repositories()", r.NameWithOwner)
 		}
+	}
+	// AllRepositories is the list the repositories plugin's starred and
+	// random sections draw from.
+	all, err := p.AllRepositories(context.Background())
+	if err != nil {
+		t.Fatalf("AllRepositories: %v", err)
+	}
+	if got, want := len(all), 2; got != want {
+		t.Errorf("len(AllRepositories) = %d, want %d (private nodes must be dropped)", got, want)
 	}
 
 	summary, err := p.RepositorySummary(context.Background())
@@ -686,6 +735,132 @@ func TestProvider_SkipPrivate_DefaultOffIncludesPrivate(t *testing.T) {
 	}
 }
 
+// TestProvider_HidePrivate_RemovesNames asserts that with HidePrivate
+// the private repositories of the account-wide list keep counting but
+// reach plugins without their name, description or URL, by ID and the
+// inputs skipping them; CloneHidden clones one from its URL and words
+// the repository as plugins.PrivateRepoLabel in its error.
+func TestProvider_HidePrivate_RemovesNames(t *testing.T) {
+	t.Parallel()
+	tr := newCountingTransport()
+	tr.setResponse("User", userResponseBody)
+	tr.setResponse("UserRepositories", userRepositoriesSkipPrivateFixture)
+	p := newProviderWithOpts(t, tr, dataprovider.Options{
+		HidePrivate: true,
+		SkippedBy:   func(name string) []string { return []string{"skipped:" + name} },
+	})
+
+	repos, err := p.Repositories(context.Background())
+	if err != nil {
+		t.Fatalf("Repositories: %v", err)
+	}
+	if len(repos) != 4 {
+		t.Fatalf("len(Repositories) = %d, want 4 (hidden repositories still listed)", len(repos))
+	}
+	var hidden []*plugins.HiddenRepository
+	for _, r := range repos {
+		if !r.IsPrivate() {
+			if r.Hidden != nil || !strings.HasPrefix(r.NameWithOwner, "octocat/pub-") {
+				t.Errorf("public repository = %+v, want it by name", r)
+			}
+			continue
+		}
+		if r.NameWithOwner != "" || r.Description != "" || r.URL != "" || r.Hidden == nil {
+			t.Errorf("private repository = %+v, want no name, description or URL", r)
+			continue
+		}
+		hidden = append(hidden, r.Hidden)
+	}
+	if len(hidden) != 2 || hidden[0].ID != "2" || hidden[1].ID != "4" ||
+		!slices.Equal(hidden[0].SkippedBy, []string{"skipped:octocat/priv-a"}) {
+		t.Fatalf("hidden = %+v, want IDs 2 and 4 with the inputs skipping them", hidden)
+	}
+	summary, err := p.RepositorySummary(context.Background())
+	if err != nil || summary.Count != 4 || summary.Stargazers != 330 {
+		t.Errorf("RepositorySummary = %+v, %v, want the private repositories counted", summary, err)
+	}
+
+	var cloned string
+	dir, err := p.CloneHidden(context.Background(), hidden[0], "/tmp/dst", func(_ context.Context, dst, url string) (string, error) {
+		cloned = url
+		return dst, nil
+	})
+	if err != nil || dir != "/tmp/dst" || cloned != "https://example.invalid/priv-a.git" {
+		t.Errorf("CloneHidden = %q, %v from %q, want /tmp/dst from https://example.invalid/priv-a.git", dir, err, cloned)
+	}
+	_, err = p.CloneHidden(context.Background(), hidden[1], "/tmp/dst", func(context.Context, string, string) (string, error) {
+		return "", errors.New(`unexpected client error: Post "https://github.com/octocat/priv-b.git/git-upload-pack": reset`)
+	})
+	want := `unexpected client error: Post "https://github.com/private repository.git/git-upload-pack": reset`
+	if err == nil || err.Error() != want {
+		t.Errorf("CloneHidden error = %v, want %q", err, want)
+	}
+	if _, err := p.CloneHidden(context.Background(), &plugins.HiddenRepository{ID: "2"}, "/tmp/dst", nil); err == nil {
+		t.Error("CloneHidden of a repository the list did not return succeeded, want an error")
+	}
+}
+
+// TestProvider_HidePrivate_IDsBeyond32Bits asserts that hidden
+// repositories whose IDs exceed 32 bits, for which GitHub returns a
+// null databaseId, keep their REST paths and clone sources apart.
+func TestProvider_HidePrivate_IDsBeyond32Bits(t *testing.T) {
+	t.Parallel()
+	fixture := strings.NewReplacer(
+		`"fullDatabaseId": "2",`, `"databaseId": null, "fullDatabaseId": "4294967298",`,
+		`"fullDatabaseId": "4",`, `"databaseId": null, "fullDatabaseId": "4294967300",`,
+	).Replace(userRepositoriesSkipPrivateFixture)
+	tr := newCountingTransport()
+	tr.setResponse("User", userResponseBody)
+	tr.setResponse("UserRepositories", fixture)
+	p := newProviderWithOpts(t, tr, dataprovider.Options{HidePrivate: true})
+
+	repos, err := p.Repositories(context.Background())
+	if err != nil {
+		t.Fatalf("Repositories: %v", err)
+	}
+	var paths, cloned []string
+	for _, r := range repos {
+		if r.Hidden == nil {
+			continue
+		}
+		paths = append(paths, r.Hidden.RESTPath())
+		_, err := p.CloneHidden(context.Background(), r.Hidden, "/tmp/dst", func(_ context.Context, dst, url string) (string, error) {
+			cloned = append(cloned, url)
+			return dst, nil
+		})
+		if err != nil {
+			t.Fatalf("CloneHidden: %v", err)
+		}
+	}
+	if want := []string{"/repositories/4294967298", "/repositories/4294967300"}; !slices.Equal(paths, want) {
+		t.Errorf("RESTPath = %q, want %q", paths, want)
+	}
+	if want := []string{"https://example.invalid/priv-a.git", "https://example.invalid/priv-b.git"}; !slices.Equal(cloned, want) {
+		t.Errorf("CloneHidden cloned %q, want %q", cloned, want)
+	}
+}
+
+// TestProvider_HidePrivate_RepoModeKeepsName asserts the repository the
+// repository template names keeps its name under HidePrivate.
+func TestProvider_HidePrivate_RepoModeKeepsName(t *testing.T) {
+	t.Parallel()
+	tr := newCountingTransport()
+	tr.setResponse("User", userResponseBody)
+	tr.setResponse("Repository", repositorySecretResponseBody)
+	gql, err := githubapi.NewGraphQL(config.NewToken("ghp_test"), "", httpx.Options{Transport: tr, DisableRetries: true})
+	if err != nil {
+		t.Fatalf("NewGraphQL: %v", err)
+	}
+	p := dataprovider.New("octocat", "secret", gql, mocks.NewEmptyREST(t), nil, dataprovider.Options{HidePrivate: true})
+	repos, err := p.Repositories(context.Background())
+	if err != nil {
+		t.Fatalf("Repositories: %v", err)
+	}
+	if len(repos) != 1 || repos[0].NameWithOwner != "octocat/secret" || repos[0].Hidden != nil {
+		t.Errorf("Repositories = %+v, want octocat/secret by name", repos)
+	}
+}
+
 // repositorySecretResponseBody is a single-repo Repository operation
 // response simulating an explicitly-requested private repo. The
 // repo-mode bypass test pairs it with SkipPrivate: true to confirm the
@@ -718,11 +893,11 @@ const repositorySecretResponseBody = `{
 }`
 
 // flakyRepoTransport fails the first `fails` UserRepositories round-trips
-// with a transient (503) error, then delegates to inner. fails < 0 fails
-// every UserRepositories call. Non-repository operations (e.g. the User
-// profile lookup) always pass through to inner so Profile resolves. It
-// backs the batch=1 degraded-path retry regression tests (#748): the
-// transient error must reach fetchRepoResult's batch-halving loop, which
+// with a real 502 Bad Gateway response, then delegates to inner.
+// fails < 0 fails every UserRepositories call. Non-repository operations
+// (e.g. the User profile lookup) always pass through to inner so Profile
+// resolves. It backs the batch=1 degraded-path test: the 502 must reach
+// fetchRepoResult's batch-halving loop, which
 // requires the HTTP layer to NOT swallow it via its own retries — hence
 // newProviderNoHTTPRetry below disables the retryablehttp loop.
 type flakyRepoTransport struct {
@@ -742,7 +917,13 @@ func (f *flakyRepoTransport) RoundTrip(req *http.Request) (*http.Response, error
 				f.fails--
 			}
 			f.mu.Unlock()
-			return nil, errors.New("503 Service Unavailable")
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Status:     "502 Bad Gateway",
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
 		}
 		f.mu.Unlock()
 	}
@@ -763,54 +944,34 @@ func newProviderNoHTTPRetry(t *testing.T, transport http.RoundTripper) *dataprov
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
-	return dataprovider.New("octocat", "", gql, nil, nil, dataprovider.Options{})
+	return dataprovider.New("octocat", "", gql, mocks.NewEmptyREST(t), nil, dataprovider.Options{IncludeForks: true})
 }
 
-// TestProvider_RepoResult_BatchOneRecoversAfterHalvingPhase is the #748
-// regression: transient failures run continuously through the entire
-// batch-halving phase (100→50→25→12→6→3→1 = 6 failures) and then one
-// more at batch=1 before the fetch finally succeeds. Before the fix the
-// halving phase and the batch=1 phase shared one counter, so the six
-// halving failures alone exhausted maxConsecutiveAttempts and the first
-// batch=1 failure errored out — the batch=1 success below was never
-// reached. With batch=1 owning its own retry budget the loop rides out
-// the transient burst and returns the repositories.
-func TestProvider_RepoResult_BatchOneRecoversAfterHalvingPhase(t *testing.T) {
+// TestProvider_RepoResult_BatchOneFailureEndsWalk asserts that once
+// query-too-heavy failures have run through the whole halving phase
+// (100→50→25→12→6→3→1 = 6 failures), a failure at batch=1 ends the walk
+// instead of retrying the page: GitHub has then failed a page at every
+// batch size, so it is unlikely to recover soon.
+func TestProvider_RepoResult_BatchOneFailureEndsWalk(t *testing.T) {
 	t.Parallel()
 	inner := newCountingTransport()
 	inner.setResponse("User", userResponseBody)
 	inner.setResponse("UserRepositories", userRepositoriesResponseBody)
-	// 6 halving failures + 1 batch=1 failure, then success.
+	// 6 halving failures + 1 batch=1 failure; the next call would succeed.
 	tr := &flakyRepoTransport{inner: inner, fails: 7}
 	p := newProviderNoHTTPRetry(t, tr)
 
-	repos, err := p.Repositories(context.Background())
-	if err != nil {
-		t.Fatalf("Repositories: expected recovery after transient burst, got %v", err)
-	}
-	if got, want := len(repos), 2; got != want {
-		t.Fatalf("len(Repositories) = %d, want %d (both nodes accumulated on the successful batch=1 page)", got, want)
-	}
-}
-
-// TestProvider_RepoResult_BatchOneExhaustsBudget locks the error contract
-// when batch=1 never recovers: the message must report the actual number
-// of batch=1 retries (6), not the shared counter's inflated total.
-func TestProvider_RepoResult_BatchOneExhaustsBudget(t *testing.T) {
-	t.Parallel()
-	inner := newCountingTransport()
-	inner.setResponse("User", userResponseBody)
-	inner.setResponse("UserRepositories", userRepositoriesResponseBody)
-	// fails < 0: every UserRepositories call fails transiently forever.
-	tr := &flakyRepoTransport{inner: inner, fails: -1}
-	p := newProviderNoHTTPRetry(t, tr)
-
 	_, err := p.Repositories(context.Background())
-	if err == nil {
-		t.Fatal("Repositories: expected error when batch=1 never recovers")
+	if err == nil || !strings.Contains(err.Error(), "page failed at batch=1") {
+		t.Fatalf("Repositories error = %v, want the batch=1 failure", err)
 	}
-	if !strings.Contains(err.Error(), "batch=1 failed after 6 retries") {
-		t.Fatalf("error = %q, want it to report 6 batch=1 retries", err.Error())
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.fails != 0 {
+		t.Errorf("failures left = %d, want 0: the walk must stop after the first batch=1 failure", tr.fails)
+	}
+	if calls := inner.count("UserRepositories"); calls != 0 {
+		t.Errorf("successful UserRepositories requests = %d, want 0", calls)
 	}
 }
 
@@ -901,34 +1062,34 @@ func TestProvider_UserContributions_FromSplitQueries(t *testing.T) {
 		t.Error("CachedUserContributions reported a result before UserContributions ran")
 	}
 
-	u, err := p.UserContributions(context.Background())
+	contributions, err := p.UserContributions(context.Background())
 	if err != nil {
 		t.Fatalf("UserContributions: %v", err)
 	}
 	if n := tr.count("UserRepositoriesContributedTo"); n != 0 {
 		t.Errorf("UserContributions queried repositoriesContributedTo %d times, want 0", n)
 	}
-	if cached, ok := p.CachedUserContributions(); !ok || cached != u {
+	if cached, ok := p.CachedUserContributions(); !ok || cached != contributions {
 		t.Errorf("CachedUserContributions = %p, %v; want the UserContributions result", cached, ok)
 	}
-	if u.Commits != 7293 {
-		t.Errorf("Commits = %d, want 7293", u.Commits)
+	if contributions.Commits != 7293 {
+		t.Errorf("Commits = %d, want 7293", contributions.Commits)
 	}
-	if u.PullRequestsReviewed != 68 {
-		t.Errorf("PullRequestsReviewed = %d, want 68", u.PullRequestsReviewed)
+	if contributions.PullRequestsReviewed != 68 {
+		t.Errorf("PullRequestsReviewed = %d, want 68", contributions.PullRequestsReviewed)
 	}
-	if u.PullRequestsOpened != 290 {
-		t.Errorf("PullRequestsOpened = %d, want 290", u.PullRequestsOpened)
+	if contributions.PullRequestsOpened != 290 {
+		t.Errorf("PullRequestsOpened = %d, want 290", contributions.PullRequestsOpened)
 	}
-	if u.IssuesOpened != 443 {
-		t.Errorf("IssuesOpened = %d, want 443", u.IssuesOpened)
+	if contributions.IssuesOpened != 443 {
+		t.Errorf("IssuesOpened = %d, want 443", contributions.IssuesOpened)
 	}
 	// The trailing year is fetched as multiple week-aligned calendar
 	// windows (not one full-year request that would trip the limit).
 	if got := tr.count("UserIsocalendar"); got < 2 {
 		t.Errorf("UserIsocalendar windows = %d, want the trailing year split into >=2 windows", got)
 	}
-	if len(u.RecentContributions) == 0 {
+	if len(contributions.RecentContributions) == 0 {
 		t.Errorf("RecentContributions empty; want the trailing calendar days")
 	}
 }
@@ -964,7 +1125,7 @@ func TestProvider_ContributedTo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewGraphQL: %v", err)
 			}
-			p := dataprovider.New("octocat", "", gql, nil, logger, dataprovider.Options{})
+			p := dataprovider.New("octocat", "", gql, mocks.NewEmptyREST(t), logger, dataprovider.Options{})
 
 			if _, uerr := p.User(context.Background()); uerr != nil {
 				t.Fatalf("User: %v", uerr)
@@ -1035,14 +1196,95 @@ func TestProvider_CommitCalendar_MergesWindows(t *testing.T) {
 	// mock returns one week (one day, count 5) per window, so the merged
 	// calendar concatenates one week per window and the total is the sum
 	// of the per-day counts.
-	n := int(tr.count("UserIsocalendar"))
-	if n < 2 {
-		t.Fatalf("UserIsocalendar windows = %d, want the trailing year split into >=2 windows", n)
+	calls := int(tr.count("UserIsocalendar"))
+	if calls < 2 {
+		t.Fatalf("UserIsocalendar windows = %d, want the trailing year split into >=2 windows", calls)
 	}
-	if len(cal.Weeks) != n {
-		t.Errorf("merged weeks = %d, want %d (one per window)", len(cal.Weeks), n)
+	if len(cal.Weeks) != calls {
+		t.Errorf("merged weeks = %d, want %d (one per window)", len(cal.Weeks), calls)
 	}
-	if cal.TotalContributions != 5*n {
-		t.Errorf("TotalContributions = %d, want %d (sum of per-day counts)", cal.TotalContributions, 5*n)
+	if cal.TotalContributions != 5*calls {
+		t.Errorf("TotalContributions = %d, want %d (sum of per-day counts)", cal.TotalContributions, 5*calls)
+	}
+}
+
+// TestProvider_SetLoginOnce replaces the login once and fails when
+// called again.
+func TestProvider_SetLoginOnce(t *testing.T) {
+	t.Parallel()
+	p := dataprovider.New("OctoCat", "", mocks.NewGraphQL(t, mocks.NewGraphQLMux(t)), mocks.NewEmptyREST(t), nil, dataprovider.Options{})
+	if err := p.SetLogin("octocat"); err != nil || p.Login() != "octocat" {
+		t.Fatalf("SetLogin = %v, login %q; want nil, octocat", err, p.Login())
+	}
+	if err := p.SetLogin("other"); err == nil || p.Login() != "octocat" {
+		t.Errorf("second SetLogin = %v, login %q; want an error, octocat", err, p.Login())
+	}
+}
+
+// contributedRepositoriesFixture answers UserContributedRepositories
+// with a public and a private repository.
+const contributedRepositoriesFixture = `{"data":{"user":{"repositoriesContributedTo":{"nodes":[
+  {"fullDatabaseId":"11","nameWithOwner":"other/lib","url":"https://example.invalid/lib","isPrivate":false,
+   "languages":{"edges":[{"size":10,"node":{"name":"Rust","color":"#dea584"}}]}},
+  {"fullDatabaseId":"12","nameWithOwner":"corp/secret","url":"https://example.invalid/secret","isPrivate":true,"languages":null}
+]}}}}`
+
+// TestProvider_ContributedRepositories asserts the contributed
+// repositories are given as Repositories gives the account's own:
+// named when private ones are shown, a private one hidden by its ID
+// and cloned through CloneHidden under HidePrivate, and left out under
+// SkipPrivate.
+func TestProvider_ContributedRepositories(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts dataprovider.Options
+		want []string
+	}{
+		{"shown", dataprovider.Options{}, []string{"other/lib", "corp/secret"}},
+		{"hidden", dataprovider.Options{HidePrivate: true}, []string{"other/lib", ""}},
+		{"excluded", dataprovider.Options{HidePrivate: true, SkipPrivate: true}, []string{"other/lib"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tr := newCountingTransport()
+			tr.setResponse("UserContributedRepositories", contributedRepositoriesFixture)
+			p := newProviderWithOpts(t, tr, tc.opts)
+			repos, err := p.ContributedRepositories(context.Background(), 100)
+			if err != nil {
+				t.Fatalf("ContributedRepositories: %v", err)
+			}
+			names := make([]string, 0, len(repos))
+			for _, repo := range repos {
+				names = append(names, repo.NameWithOwner)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("names = %v, want %v", names, tc.want)
+			}
+			if langs := repos[0].Languages; len(langs) != 1 || langs[0].Color != "#dea584" {
+				t.Errorf("languages = %+v, want Rust with its color", langs)
+			}
+			if len(repos) < 2 {
+				return
+			}
+			private := repos[1]
+			if !private.IsPrivate() {
+				t.Errorf("private repository = %+v, want it private", private)
+			}
+			if !tc.opts.HidePrivate {
+				return
+			}
+			if private.Hidden == nil || private.Hidden.ID != "12" || private.URL != "" {
+				t.Fatalf("private repository = %+v, want hidden by ID 12 without URL", private)
+			}
+			var cloned string
+			_, err = p.CloneHidden(context.Background(), private.Hidden, "/tmp/dst", func(_ context.Context, dst, url string) (string, error) {
+				cloned = url
+				return dst, nil
+			})
+			if err != nil || cloned != "https://example.invalid/secret.git" {
+				t.Errorf("CloneHidden = %v from %q, want https://example.invalid/secret.git", err, cloned)
+			}
+		})
 	}
 }

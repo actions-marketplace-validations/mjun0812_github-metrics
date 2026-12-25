@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/mjun0812/github-metrics/internal/locale"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
@@ -71,12 +73,9 @@ func langDotOcticon(color string) string {
 // #466: the per-card "created <date>" label plus the license / issue /
 // pull-request counters mirror upstream repositories.ejs. The license
 // label follows upstream `f.license` (nickname → spdxId → name) via
-// plugins.RepositoryLicense.Label. REST-sourced starred repos leave
-// CreatedAt / License zero, so those fragments are simply skipped.
+// plugins.RepositoryLicense.Label. A repository with a zero CreatedAt
+// or nil License skips that fragment.
 func Partial(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -90,35 +89,43 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	header, y := chrome.SVGSectionHeader(reposHeaderOcticon, "Featured repositories")
 	body.WriteString(header)
 
-	seen := make(map[string]struct{}, len(r.Featured)+len(r.Pinned))
-	for _, repo := range r.Featured {
-		seen[repo.NameWithOwner] = struct{}{}
-		y += writeRepoCard(&body, repo, y)
-	}
-	// #555: when `plugin_repositories_pinned` is enabled, append the
-	// pinned items after Featured, deduping by NameWithOwner. Mirrors
-	// upstream `org_repo/source/templates/classic/partials/repositories.ejs`
-	// which iterates a single `list` that accumulates featured + pinned
-	// items (`plugins/repositories/index.mjs` push loop). The no-token
-	// test path sets `r.Pinned = r.Featured`, which the dedupe collapses
-	// to a no-op so legacy fixtures stay byte-identical.
-	for _, repo := range r.Pinned {
-		if _, dup := seen[repo.NameWithOwner]; dup {
-			continue
-		}
-		seen[repo.NameWithOwner] = struct{}{}
-		y += writeRepoCard(&body, repo, y)
+	dateLocale := plugins.DateTimeLocaleOf(pc.Data)
+	for _, repo := range cardRepositories(r) {
+		y += writeRepoCard(&body, repo, dateLocale, pc.Now(), y)
 	}
 
 	height := int(y)
 	return chrome.WrapSection("repositories", height, body.String()), height, nil
 }
 
+// cardRepositories lists the repositories the section shows, in order.
+// The pinned cards share the featured section, as upstream iterates a
+// single `list` of featured + pinned items. Like upstream's
+// `order.indexOf` sort, a section Order leaves out comes first, and a
+// repository in both sections is shown only in the one shown first.
+func cardRepositories(r *Result) []plugins.Repository {
+	sections := [][]plugins.Repository{r.Featured, r.Pinned}
+	if slices.Index(r.Order, "pinned") < slices.Index(r.Order, "featured") {
+		sections = [][]plugins.Repository{r.Pinned, r.Featured}
+	}
+	out := make([]plugins.Repository, 0, len(r.Featured)+len(r.Pinned))
+	shown := make(map[string]struct{}, len(r.Featured)+len(r.Pinned))
+	for _, section := range sections {
+		for _, repo := range section {
+			if _, dup := shown[repo.NameWithOwner]; !dup {
+				out = append(out, repo)
+			}
+		}
+		markProcessed(shown, section)
+	}
+	return out
+}
+
 // writeRepoCard emits one native-SVG `<g class="repository">` card for a
 // single repo starting at y=top, returning the height it consumes
 // (including the 6px top/bottom card margins). Reused for the Featured +
 // Pinned sections.
-func writeRepoCard(body *strings.Builder, repo plugins.Repository, top float64) float64 {
+func writeRepoCard(body *strings.Builder, repo plugins.Repository, dateLocale locale.DateTime, now time.Time, top float64) float64 {
 	const (
 		cardMargin = 6.0
 		nameWidth  = 440.0
@@ -134,7 +141,7 @@ func writeRepoCard(body *strings.Builder, repo plugins.Repository, top float64) 
 		icon = repoForkOcticon
 	}
 	date := ""
-	if created := formatCreated(repo.CreatedAt, time.Now()); created != "" {
+	if created := formatCreated(repo.CreatedAt, now, dateLocale); created != "" {
 		date = "created " + created
 	}
 	nameRow, h := chrome.SVGRepoName(0, y, nameWidth, 14, icon, repo.NameWithOwner, repo.URL, date)
@@ -174,14 +181,14 @@ func writeRepoCard(body *strings.Builder, repo plugins.Repository, top float64) 
 // formatCreated mirrors upstream repositories/index.mjs `format()` date
 // logic, producing the per-card "created <date>" label. now is injected
 // so the relative-age branches are deterministic in tests. A zero t
-// (e.g. REST-sourced starred repos that never fetched createdAt) returns
-// "" so the caller skips the span entirely.
+// (createdAt not fetched) returns "" so the caller skips the span
+// entirely.
 //
 // Branches (upstream parity):
 //   - < 1 day  → "N hour(s) ago"   (hours rounded up)
 //   - < 30 day → "N day(s) ago"    (days rounded down)
-//   - else     → "<Mon> <D> <YYYY>" (JS Date.toDateString().substring(4))
-func formatCreated(t, now time.Time) string {
+//   - else     → the date in config_locale_datetime's medium format
+func formatCreated(t, now time.Time, dateLocale locale.DateTime) string {
 	if t.IsZero() {
 		return ""
 	}
@@ -197,10 +204,8 @@ func formatCreated(t, now time.Time) string {
 		n := int(math.Floor(days))
 		return fmt.Sprintf("%d day%s ago", n, plural(days >= 2))
 	default:
-		// Matches JS `new Date(...).toDateString().substring(4)`,
-		// e.g. "Oct 26 2024" (day zero-padded to two digits). GitHub
-		// timestamps are UTC.
-		return t.UTC().Format("Jan 02 2006")
+		// GitHub timestamps are UTC.
+		return dateLocale.Medium(t.UTC())
 	}
 }
 

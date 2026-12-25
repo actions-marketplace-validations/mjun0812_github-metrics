@@ -8,17 +8,17 @@ This plugin displays [starred topics](https://github.com/stars?filter=topics).
 
 ![topics sample](../examples/plugin-topics.svg)
 
-> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `make docs-examples`.
+> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `mise run docs-examples`.
 
 <!-- AUTOGEN_START: config-table -->
 ## Configuration (inputs)
 
 | Input | Description | Default | Required | Type |
 | ----- | ----------- | ------- | -------- | ---- |
-| `plugin_topics` | Enable topics plugin | `no` | no | boolean |
-| `plugin_topics_mode` | Display mode | `starred` | no | string |
-| `plugin_topics_sort` | Sorting method | `stars` | no | string |
-| `plugin_topics_limit` | Display limit | `15` | no | number |
+| <a id="plugin_topics"></a>`plugin_topics` | Enable topics plugin | `no` | no | boolean |
+| <a id="plugin_topics_mode"></a>`plugin_topics_mode` | Display mode<br><br>- `labels`: display labels<br>- `icons`: display icons *(topics without icons will not be displayed)*<br>- `starred`: alias for `labels`<br>- `mastered`: alias for `icons` | `starred` | no | string (values: `labels`, `icons`, `starred`, `mastered`) |
+| <a id="plugin_topics_sort"></a>`plugin_topics_sort` | Sorting method (**random sorts by stars, as this project does not shuffle topics**)<br><br>- `stars`: sort by most stars<br>- `activity`: sort by recent activity<br>- `starred`: sort by starred date<br>- `random`: sort by most stars, as `stars` does | `stars` | no | string (values: `stars`, `activity`, `starred`, `random`) |
+| <a id="plugin_topics_limit"></a>`plugin_topics_limit` | Display limit | `15` | no | number (0–20; 0: no limit) |
 <!-- AUTOGEN_END: config-table -->
 
 <!-- AUTOGEN_START: usage-snippet -->
@@ -27,7 +27,7 @@ This plugin displays [starred topics](https://github.com/stars?filter=topics).
 ### GitHub Action
 
 ```yaml
-- uses: mjun0812/github-metrics@v5
+- uses: mjun0812/github-metrics@v6
   with:
     user: <your-login>
     token: ${{ secrets.METRICS_TOKEN }}

@@ -78,29 +78,25 @@ type Sponsored struct {
 	Type   string     `json:"type,omitempty"`
 }
 
-// Run wires viewer.sponsorshipsAsSponsor (spec 013). With a nil GraphQL
-// client the M4 baseline (empty, non-Skipped) is preserved.
+// Run wires viewer.sponsorshipsAsSponsor (spec 013). With plugin_sponsorships
+// off the result is skipped.
 func (p *sponsorshipsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	sections := readSections(pc.Inputs)
 	base := &Result{Active: []Sponsored{}, Sections: sections}
+	if !pluginutil.Truthy(pc.Inputs["plugin_sponsorships"]) {
+		base.Skipped = true
+		base.SkippedReason = plugins.SkipReasonDisabled
+		return base, nil
+	}
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		base.Skipped = true
 		base.SkippedReason = reason
-		return base, nil
-	}
-	if !pluginutil.Truthy(pc.Inputs["plugin_sponsorships"]) {
 		return base, nil
 	}
 	// When the "amount" section is requested we surface the heart image
 	// even before the fetch so the zero-state still renders it.
 	if slices.Contains(sections, sectionAmount) {
 		base.Image = amountImageURL
-	}
-	if pc.GraphQL == nil {
-		return base, nil
 	}
 	resp, err := pc.GraphQL.ViewerSponsorships(ctx, 12)
 	if err != nil {
@@ -121,7 +117,7 @@ func (p *sponsorshipsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 // keeping only the recognized upstream values in input order. Falls back
 // to the upstream default "amount, sponsorships" when unset/empty.
 func readSections(in map[string]any) []string {
-	raw := pluginutil.ReadCSVValue(in["plugin_sponsorships_sections"])
+	raw := pluginutil.ReadCSV(in, "plugin_sponsorships_sections")
 	out := make([]string, 0, len(raw))
 	for _, s := range raw {
 		switch strings.ToLower(s) {

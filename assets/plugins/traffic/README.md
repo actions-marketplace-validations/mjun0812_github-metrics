@@ -1,6 +1,6 @@
 <!--header-->
 <table>
-  <tr><td colspan="2"><a href="/README.md#-plugins">← Back to plugins index</a></td></tr>
+  <tr><td colspan="2"><a href="/README.md#plugins">← Back to plugins index</a></td></tr>
   <tr><th colspan="2"><h3>🧮 Repositories traffic</h3></th></tr>
   <tr><td colspan="2" align="center"><p>This plugin displays the number of page views across affiliated repositories.</p>
 </td></tr>
@@ -9,7 +9,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 </td></tr>
   <tr>
     <th rowspan="3">Supported features<br><sub><a href="metadata.yml">→ Full specification</a></sub></th>
-    <td><a href="/source/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/source/templates/repository/README.md"><code>📘 Repository template</code></a> <a href="/source/templates/terminal/README.md"><code>📙 Terminal template</code></a></td>
+    <td><a href="/assets/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/assets/templates/repository/README.md"><code>📘 Repository template</code></a> <a href="https://github.com/lowlighter/metrics/blob/master/source/templates/terminal/README.md"><code>📙 Terminal template</code></a></td>
   </tr>
   <tr>
     <td><code>👤 Users</code> <code>👥 Organizations</code> <code>📓 Repositories</code></td>
@@ -51,7 +51,7 @@ All product and company names are trademarks™ or registered® trademarks of th
   <tr>
     <td nowrap="nowrap">⏩ Inherits <code>repositories_skipped</code><br>
 <b>type:</b> <code>array</code>
-<i>(newline-separated)</i>
+<i>(comma-separated)</i>
 <br></td>
   </tr>
 </table>
@@ -62,7 +62,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 <!--examples-->
 ```yaml
 name: Repositories traffic
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.traffic.svg
   token: ${{ secrets.METRICS_TOKEN }}

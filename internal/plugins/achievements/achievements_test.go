@@ -3,38 +3,22 @@ package achievements_test
 import (
 	"context"
 	"flag"
-	"os"
-	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/mjun0812/github-metrics/internal/dataprovider"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/achievements"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
-var updateGolden = flag.Bool("update", false, "update golden files in tests/golden/...")
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, _ := os.Getwd()
-	dir := cwd
-	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatalf("repo root not found")
-	return ""
-}
+// The -update flag is read by golden.Compare via flag.Lookup.
+var _ = flag.Bool("update", false, "update golden files in tests/golden/...")
 
 func run(t *testing.T, data *plugins.Data, inputs map[string]any) *achievements.Result {
 	t.Helper()
@@ -42,7 +26,7 @@ func run(t *testing.T, data *plugins.Data, inputs map[string]any) *achievements.
 	for k, v := range inputs {
 		in[k] = v
 	}
-	pc := &plugins.PluginContext{Inputs: in, Data: data}
+	pc := &plugins.PluginContext{Inputs: in, Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	out, err := achievements.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -88,7 +72,27 @@ func octocatData() *plugins.Data {
 			// distinct languages: Go, Ruby, Python, JavaScript, TypeScript, Rust, C = 7 → polyglot: B (4..8)
 		},
 	}
+	d.Computed.AllRepositoryList = d.Computed.RepositoryList
 	return d
+}
+
+// TestRun_ForkerCountsAllRepositories — Forker counts the forks that
+// repositories_forks leaves out of RepositoryList, as upstream counts
+// them with its own query.
+func TestRun_ForkerCountsAllRepositories(t *testing.T) {
+	t.Parallel()
+	d := octocatData()
+	d.Computed.RepositoryList = d.Computed.RepositoryList[:1]
+	r := run(t, d, nil)
+	for _, a := range r.List {
+		if a.ID == "forker" {
+			if a.Value != 4 {
+				t.Errorf("forker value = %d, want the 4 forks in AllRepositoryList", a.Value)
+			}
+			return
+		}
+	}
+	t.Errorf("forker missing from %+v", r.List)
 }
 
 // TestRun_Normal_ThresholdC — default threshold "C" lists 18 achievements
@@ -128,13 +132,13 @@ func TestRun_ValueAndRank(t *testing.T) {
 		{"member", 10, "S"},
 	} {
 		found := false
-		for _, a := range r.List {
-			if a.ID != tc.id {
+		for _, achievement := range r.List {
+			if achievement.ID != tc.id {
 				continue
 			}
 			found = true
-			if a.Value != tc.wantValue || a.Rank != tc.wantRank {
-				t.Errorf("%s = (value %d, rank %q), want (%d, %q)", tc.id, a.Value, a.Rank, tc.wantValue, tc.wantRank)
+			if achievement.Value != tc.wantValue || achievement.Rank != tc.wantRank {
+				t.Errorf("%s = (value %d, rank %q), want (%d, %q)", tc.id, achievement.Value, achievement.Rank, tc.wantValue, tc.wantRank)
 			}
 		}
 		if !found {
@@ -246,28 +250,12 @@ func TestPartial_Achievements_Golden(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(achievements.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := achievements.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "achievements.svg")
-	if *updateGolden {
-		if werr := os.MkdirAll(filepath.Dir(gp), 0o755); werr != nil {
-			t.Fatalf("MkdirAll: %v", err)
-		}
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile: %v (run with -update)", err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/achievements.svg")
 }
 
 func TestPartial_AchievementsCompact_Golden(t *testing.T) {
@@ -284,28 +272,12 @@ func TestPartial_AchievementsCompact_Golden(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(achievements.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := achievements.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "achievements_compact.svg")
-	if *updateGolden {
-		if werr := os.MkdirAll(filepath.Dir(gp), 0o755); werr != nil {
-			t.Fatalf("MkdirAll: %v", werr)
-		}
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile: %v (run with -update)", err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/achievements_compact.svg")
 }
 
 // TestPartial_IconResolution — confirms that the per-achievement icon
@@ -326,7 +298,7 @@ func TestPartial_IconResolution(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(achievements.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := achievements.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -370,7 +342,7 @@ func TestPartial_RankPrefixLabels(t *testing.T) {
 		}
 		data := plugins.NewData()
 		data.SetPlugin(achievements.Name, r)
-		pc := &templates.PartialContext{Data: data}
+		pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 		got, _, err := achievements.Partial(context.Background(), pc)
 		if err != nil {
 			t.Fatalf("rank %s Partial: %v", tc.rank, err)
@@ -396,7 +368,7 @@ func TestPartial_UnknownIDFallsBackToTrophy(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(achievements.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := achievements.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -407,26 +379,186 @@ func TestPartial_UnknownIDFallsBackToTrophy(t *testing.T) {
 	}
 }
 
-// TestRun_PluginDisabled_Skipped covers the gate-off path: without a
-// truthy `plugin_achievements` input, Run must Skip before reaching the
-// dataprovider or any API client. The GraphQL mux has no handlers, so
-// any GraphQL call fails the test.
 func TestRun_PluginDisabled_Skipped(t *testing.T) {
 	t.Parallel()
-	gql := mocks.NewGraphQLMux(t)
-	rest := mocks.NewRESTMux(t)
-	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithREST(rest))
-	pc.Provider = dataprovider.New("octocat", "", pc.GraphQL, pc.REST, pc.Logger, dataprovider.Options{})
+	result := mocks.RunDisabledPlugin(t, achievements.Plugin).(*achievements.Result)
+	if !result.Skipped || result.SkippedReason != "plugin disabled" {
+		t.Errorf("Skipped = %v, reason = %q, want plugin disabled", result.Skipped, result.SkippedReason)
+	}
+}
 
+// orgData mimics an organization with values that put each
+// organization achievement on a known tier. Thresholds mirror upstream
+// organizations.mjs.
+func orgData() *plugins.Data {
+	data := plugins.NewData()
+	data.Account = plugins.AccountOrganization
+	data.Organization = &plugins.Organization{
+		Login:        "octo-org",
+		CreatedAt:    time.Now().AddDate(-4, 0, 0), // member: B (3..5)
+		Packages:     25,                           // packagers: B (20..50)
+		Sponsoring:   12,                           // sponsors: A (10..20)
+		MembersCount: 150,                          // organization: B (100..500)
+	}
+	data.Computed = plugins.Computed{
+		Repositories: plugins.ComputedRepositories{Count: 60}, // developers: B (50..100)
+		RepositoryList: []plugins.Repository{
+			{NameWithOwner: "octo-org/alpha", Stars: 6000, Forks: 700, Languages: []plugins.LanguageStat{{Name: "Go"}}},
+			{NameWithOwner: "octo-org/beta", Stars: 10, Forks: 2, IsFork: true, Languages: []plugins.LanguageStat{{Name: "C"}}},
+			// max stars 6000 → maintainers: B (5000..10000)
+			// max forks 700 → inspirers: B (500..1000)
+			// 2 languages → polyglots: C (1..8)
+			// 1 fork → forkers: C (1..10)
+		},
+	}
+	data.Computed.AllRepositoryList = data.Computed.RepositoryList
+	return data
+}
+
+// TestRun_Organization_UsesOrganizationList — an organization ranks
+// against upstream's organization list, not the user list.
+func TestRun_Organization_UsesOrganizationList(t *testing.T) {
+	res := run(t, orgData(), map[string]any{"plugin_achievements_threshold": "X"})
+	want := map[string]string{
+		"developers":   "B",
+		"forkers":      "C",
+		"packagers":    "B",
+		"maintainers":  "B",
+		"inspirers":    "B",
+		"polyglots":    "C",
+		"sponsors":     "A",
+		"organization": "B",
+		"member":       "B",
+	}
+	if len(res.Ranks) != len(want) {
+		t.Errorf("ranks = %v, want the %d organization achievements", res.Ranks, len(want))
+	}
+	for id, rank := range want {
+		if got := res.Ranks[id]; got != rank {
+			t.Errorf("rank[%s] = %q, want %q", id, got, rank)
+		}
+	}
+	for _, ach := range res.List {
+		if ach.ID == "organization" && ach.Description != "Has 150 members" {
+			t.Errorf("organization description = %q", ach.Description)
+		}
+	}
+}
+
+// TestRun_Organization_FiltersMatchUserAliases — plugin_achievements_only
+// and plugin_achievements_ignored select an organization achievement by
+// its plural id or by the singular user id of the same metric.
+func TestRun_Organization_FiltersMatchUserAliases(t *testing.T) {
+	ids := func(res *achievements.Result) []string {
+		out := make([]string, 0, len(res.List))
+		for _, ach := range res.List {
+			out = append(out, ach.ID)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	res := run(t, orgData(), map[string]any{
+		"plugin_achievements_threshold": "X",
+		"plugin_achievements_only":      "developer,sponsors,organization",
+	})
+	if got, want := ids(res), []string{"developers", "organization", "sponsors"}; !slices.Equal(got, want) {
+		t.Errorf("only: ids = %v, want %v", got, want)
+	}
+
+	res = run(t, orgData(), map[string]any{
+		"plugin_achievements_threshold": "X",
+		"plugin_achievements_ignored":   "developer,forkers,polyglot",
+	})
+	for _, ach := range res.List {
+		switch ach.ID {
+		case "developers", "forkers", "polyglots":
+			t.Errorf("ignored: %s still listed", ach.ID)
+		}
+	}
+	if len(res.List) != 6 {
+		t.Errorf("ignored: ids = %v, want the 6 remaining organization achievements", ids(res))
+	}
+}
+
+// orgProvider answers the lookups achievements makes for an
+// organization; the embedded Provider is nil, so any other method
+// panics.
+type orgProvider struct {
+	plugins.Provider
+	data *plugins.Data
+}
+
+func (stub orgProvider) Profile(context.Context) (*plugins.Profile, error) {
+	return &plugins.Profile{Kind: plugins.ProfileKindOrganization, Organization: stub.data.Organization}, nil
+}
+
+func (stub orgProvider) Organization(context.Context) (*plugins.Organization, error) {
+	return stub.data.Organization, nil
+}
+
+func (stub orgProvider) RepositorySummary(context.Context) (*plugins.ComputedRepositories, error) {
+	return &stub.data.Computed.Repositories, nil
+}
+
+func (stub orgProvider) Repositories(context.Context) ([]plugins.Repository, error) {
+	return stub.data.Computed.RepositoryList, nil
+}
+
+func (stub orgProvider) AllRepositories(context.Context) ([]plugins.Repository, error) {
+	return stub.data.Computed.AllRepositoryList, nil
+}
+
+// TestRun_Organization_FromProvider — the organization list is chosen
+// from the provider's profile, and its values come from the provider's
+// Organization payload, without calling UserContributions.
+func TestRun_Organization_FromProvider(t *testing.T) {
+	pc := &plugins.PluginContext{
+		Inputs:   map[string]any{"plugin_achievements": true, "plugin_achievements_only": "organization,sponsors"},
+		Data:     plugins.NewData(),
+		Provider: orgProvider{data: orgData()},
+		Now:      time.Now,
+	}
 	out, err := achievements.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	r := out.(*achievements.Result)
-	if !r.Skipped || r.SkippedReason != "plugin disabled" {
-		t.Errorf("Skipped = %v, SkippedReason = %q; want true, %q", r.Skipped, r.SkippedReason, "plugin disabled")
+	res := out.(*achievements.Result)
+	if res.Skipped {
+		t.Fatalf("skipped: %s", res.SkippedReason)
 	}
-	if n := rest.TotalCalls(); n != 0 {
-		t.Errorf("REST calls = %d, want 0", n)
+	got := make([]string, 0, len(res.List))
+	for _, ach := range res.List {
+		got = append(got, ach.ID+"="+ach.Rank)
+	}
+	if strings.Join(got, ",") != "sponsors=A,organization=B" {
+		t.Errorf("list = %v, want [sponsors=A organization=B]", got)
+	}
+}
+
+// TestPartial_OrganizationIcons — every organization achievement
+// renders its upstream icon rather than the trophy fallback.
+func TestPartial_OrganizationIcons(t *testing.T) {
+	t.Parallel()
+	ids := map[string]string{
+		"developers":   `d="M20 24l-3.397`,
+		"polyglots":    `d="M17.135 7.988`,
+		"organization": `d="M6 42c.45-3.415`,
+	}
+	for id, path := range ids {
+		res := &achievements.Result{
+			Display: "detailed",
+			List:    []achievements.Achievement{{ID: id, Rank: "B", Title: id, Description: "x", Value: 1}},
+			Ranks:   map[string]string{id: "B"},
+		}
+		data := plugins.NewData()
+		data.SetPlugin(achievements.Name, res)
+		got, _, err := achievements.Partial(context.Background(), &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now})
+		if err != nil {
+			t.Fatalf("Partial(%s): %v", id, err)
+		}
+		if !strings.Contains(got, path) {
+			t.Errorf("%s: missing upstream icon path %q", id, path)
+		}
 	}
 }

@@ -29,6 +29,8 @@ inputs:
 
       `repo` スコープを含むトークンを使用している場合、非公開活動の表示を切り替えるために利用できます。
 
+      [`repositories_private: show`](core.ja.md#repositories_private) のときだけ効きます。それ以外では非公開のイベントを常に表示しません。
+
   plugin_activity_timestamps:
     description: |
       イベントごとのタイムスタンプ表示。
@@ -41,7 +43,7 @@ inputs:
     description: |
       集計から除外するユーザー。
 
-      Bot の活動を除外する用途に利用できます。
+      除外対象のユーザーによるコミットコメント、除外対象のユーザーが作成した Issue に対する Issue と Issue コメントのイベント、除外対象のユーザーが作成したプルリクエストに対するプルリクエスト・レビュー・レビューコメントのイベント、除外対象のユーザーを追加したメンバーイベント、すべてのコミットのメールアドレスが除外対象のプッシュを除外します。それ以外のイベントは残ります。
 
   plugin_activity_filter:
     description: |

@@ -32,9 +32,6 @@ import (
 // 404 is surfaced as a typed *xerrors.InputError on "repo" so the M6
 // retry policy treats it as non-retryable (fail-fast).
 func (p *Provider) fetchRepo(ctx context.Context) (*plugins.Repo, error) {
-	if p.gql == nil {
-		return nil, fmt.Errorf("dataprovider: fetchRepo: nil GraphQL client")
-	}
 	login, repo := p.login, p.repo
 	if login == "" || repo == "" {
 		return nil, fmt.Errorf("dataprovider: fetchRepo: login and repo required (got %q/%q)", login, repo)
@@ -49,9 +46,16 @@ func (p *Provider) fetchRepo(ctx context.Context) (*plugins.Repo, error) {
 			fmt.Errorf("repository %q not found", login+"/"+repo))
 	}
 	r := resp.Repository
+	// Use the owner login GitHub returns, not the queried login, which
+	// may not match it exactly.
+	owner := login
+	if before, _, found := strings.Cut(r.NameWithOwner, "/"); found && before != "" {
+		owner = before
+	}
 
 	out := &plugins.Repo{
-		Owner:         login,
+		NodeID:        r.Id,
+		Owner:         owner,
 		Name:          r.Name,
 		Description:   derefString(r.Description),
 		CreatedAt:     r.CreatedAt,
@@ -59,6 +63,7 @@ func (p *Provider) fetchRepo(ctx context.Context) (*plugins.Repo, error) {
 		Stargazers:    r.StargazerCount,
 		Forks:         r.ForkCount,
 		IsArchived:    r.IsArchived,
+		IsPrivate:     r.IsPrivate,
 		DefaultBranch: refName(r.DefaultBranchRef),
 	}
 	if r.Watchers != nil {
@@ -79,6 +84,9 @@ func (p *Provider) fetchRepo(ctx context.Context) (*plugins.Repo, error) {
 				Size:  edge.Size,
 			})
 		}
+	}
+	if r.Releases != nil {
+		out.Releases = r.Releases.TotalCount
 	}
 	if r.Deployments != nil {
 		out.Deployments = r.Deployments.TotalCount
@@ -115,19 +123,17 @@ func (p *Provider) fetchRepo(ctx context.Context) (*plugins.Repo, error) {
 	}
 
 	// REST fallbacks — best-effort.
-	if p.rest != nil {
-		if n, lerr := fetchContributorsCount(ctx, p.rest, out.Owner, r.Name); lerr == nil {
-			out.Contributors = n
-		} else {
-			p.logger.Warn("fetchRepo: contributors REST best-effort failure",
-				"owner", out.Owner, "repo", r.Name, "err", lerr)
-		}
-		if n, lerr := fetchRecentCommitCount(ctx, p.rest, out.Owner, r.Name); lerr == nil {
-			out.Activity.RecentCommits = n
-		} else {
-			p.logger.Warn("fetchRepo: commits REST best-effort failure",
-				"owner", out.Owner, "repo", r.Name, "err", lerr)
-		}
+	if n, lerr := fetchContributorsCount(ctx, p.rest, out.Owner, r.Name); lerr == nil {
+		out.Contributors = n
+	} else {
+		p.logger.Warn("fetchRepo: contributors REST best-effort failure",
+			"owner", out.Owner, "repo", r.Name, "err", lerr)
+	}
+	if n, lerr := fetchRecentCommitCount(ctx, p.rest, out.Owner, r.Name); lerr == nil {
+		out.Activity.RecentCommits = n
+	} else {
+		p.logger.Warn("fetchRepo: commits REST best-effort failure",
+			"owner", out.Owner, "repo", r.Name, "err", lerr)
 	}
 
 	return out, nil

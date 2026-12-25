@@ -205,6 +205,349 @@ func (v *OrganizationOrganizationSponsorshipsAsSponsorSponsorshipConnection) Get
 	return v.TotalCount
 }
 
+// OrganizationPinnedItemsOrganization includes the requested fields of the GraphQL type Organization.
+type OrganizationPinnedItemsOrganization struct {
+	PinnedItems *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection `json:"pinnedItems"`
+}
+
+// GetPinnedItems returns OrganizationPinnedItemsOrganization.PinnedItems, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganization) GetPinnedItems() *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection {
+	return v.PinnedItems
+}
+
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection includes the requested fields of the GraphQL type PinnableItemConnection.
+type OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection struct {
+	Nodes []OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem `json:"-"`
+}
+
+// GetNodes returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection) GetNodes() []OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem {
+	return v.Nodes
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection
+		Nodes []json.RawMessage `json:"nodes"`
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	{
+		dst := &v.Nodes
+		src := firstPass.Nodes
+		*dst = make(
+			[]OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			if len(src) != 0 && string(src) != "null" {
+				err = __unmarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem(
+					src, dst)
+				if err != nil {
+					return fmt.Errorf(
+						"unable to unmarshal OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection.Nodes: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type __premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection struct {
+	Nodes []json.RawMessage `json:"nodes"`
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection) __premarshalJSON() (*__premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection, error) {
+	var retval __premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection
+
+	{
+
+		dst := &retval.Nodes
+		src := v.Nodes
+		*dst = make(
+			[]json.RawMessage,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			var err error
+			*dst, err = __marshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem(
+				&src)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"unable to marshal OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnection.Nodes: %w", err)
+			}
+		}
+	}
+	return &retval, nil
+}
+
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist includes the requested fields of the GraphQL type Gist.
+type OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist struct {
+	Typename *string `json:"__typename"`
+}
+
+// GetTypename returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist.Typename, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist) GetTypename() *string {
+	return v.Typename
+}
+
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem includes the requested fields of the GraphQL interface PinnableItem.
+//
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem is implemented by the following types:
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository
+type OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem interface {
+	implementsGraphQLInterfaceOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem()
+	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
+	GetTypename() *string
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist) implementsGraphQLInterfaceOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem() {
+}
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) implementsGraphQLInterfaceOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem() {
+}
+
+func __unmarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem(b []byte, v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	var tn struct {
+		TypeName string `json:"__typename"`
+	}
+	err := json.Unmarshal(b, &tn)
+	if err != nil {
+		return err
+	}
+
+	switch tn.TypeName {
+	case "Gist":
+		*v = new(OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist)
+		return json.Unmarshal(b, *v)
+	case "Repository":
+		*v = new(OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository)
+		return json.Unmarshal(b, *v)
+	case "":
+		return fmt.Errorf(
+			"response was missing PinnableItem.__typename")
+	default:
+		return fmt.Errorf(
+			`unexpected concrete type for OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem: "%v"`, tn.TypeName)
+	}
+}
+
+func __marshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem(v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem) ([]byte, error) {
+
+	var typename string
+	switch v := (*v).(type) {
+	case *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist:
+		typename = "Gist"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesGist
+		}{typename, v}
+		return json.Marshal(result)
+	case *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository:
+		typename = "Repository"
+
+		premarshaled, err := v.__premarshalJSON()
+		if err != nil {
+			return nil, err
+		}
+		result := struct {
+			TypeName string `json:"__typename"`
+			*__premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository
+		}{typename, premarshaled}
+		return json.Marshal(result)
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf(
+			`unexpected concrete type for OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesPinnableItem: "%T"`, v)
+	}
+}
+
+// OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository struct {
+	Typename         *string `json:"__typename"`
+	PinnedRepository `json:"-"`
+}
+
+// GetTypename returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.Typename, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetTypename() *string {
+	return v.Typename
+}
+
+// GetNameWithOwner returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetNameWithOwner() string {
+	return v.PinnedRepository.NameWithOwner
+}
+
+// GetDescription returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.Description, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetDescription() *string {
+	return v.PinnedRepository.Description
+}
+
+// GetUrl returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.Url, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetUrl() string {
+	return v.PinnedRepository.Url
+}
+
+// GetIsPrivate returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetIsPrivate() bool {
+	return v.PinnedRepository.IsPrivate
+}
+
+// GetIsFork returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.IsFork, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetIsFork() bool {
+	return v.PinnedRepository.IsFork
+}
+
+// GetCreatedAt returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.CreatedAt, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetCreatedAt() time.Time {
+	return v.PinnedRepository.CreatedAt
+}
+
+// GetStargazerCount returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.StargazerCount, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetStargazerCount() int {
+	return v.PinnedRepository.StargazerCount
+}
+
+// GetForkCount returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.ForkCount, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetForkCount() int {
+	return v.PinnedRepository.ForkCount
+}
+
+// GetIssues returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.Issues, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetIssues() *PinnedRepositoryIssuesIssueConnection {
+	return v.PinnedRepository.Issues
+}
+
+// GetPullRequests returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.PullRequests, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetPullRequests() *PinnedRepositoryPullRequestsPullRequestConnection {
+	return v.PinnedRepository.PullRequests
+}
+
+// GetLicenseInfo returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.LicenseInfo, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetLicenseInfo() *PinnedRepositoryLicenseInfoLicense {
+	return v.PinnedRepository.LicenseInfo
+}
+
+// GetPrimaryLanguage returns OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) GetPrimaryLanguage() *PinnedRepositoryPrimaryLanguage {
+	return v.PinnedRepository.PrimaryLanguage
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.PinnedRepository)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository struct {
+	Typename *string `json:"__typename"`
+
+	NameWithOwner string `json:"nameWithOwner"`
+
+	Description *string `json:"description"`
+
+	Url string `json:"url"`
+
+	IsPrivate bool `json:"isPrivate"`
+
+	IsFork bool `json:"isFork"`
+
+	CreatedAt time.Time `json:"createdAt"`
+
+	StargazerCount int `json:"stargazerCount"`
+
+	ForkCount int `json:"forkCount"`
+
+	Issues *PinnedRepositoryIssuesIssueConnection `json:"issues"`
+
+	PullRequests *PinnedRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
+
+	LicenseInfo *PinnedRepositoryLicenseInfoLicense `json:"licenseInfo"`
+
+	PrimaryLanguage *PinnedRepositoryPrimaryLanguage `json:"primaryLanguage"`
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository) __premarshalJSON() (*__premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository, error) {
+	var retval __premarshalOrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository
+
+	retval.Typename = v.Typename
+	retval.NameWithOwner = v.PinnedRepository.NameWithOwner
+	retval.Description = v.PinnedRepository.Description
+	retval.Url = v.PinnedRepository.Url
+	retval.IsPrivate = v.PinnedRepository.IsPrivate
+	retval.IsFork = v.PinnedRepository.IsFork
+	retval.CreatedAt = v.PinnedRepository.CreatedAt
+	retval.StargazerCount = v.PinnedRepository.StargazerCount
+	retval.ForkCount = v.PinnedRepository.ForkCount
+	retval.Issues = v.PinnedRepository.Issues
+	retval.PullRequests = v.PinnedRepository.PullRequests
+	retval.LicenseInfo = v.PinnedRepository.LicenseInfo
+	retval.PrimaryLanguage = v.PinnedRepository.PrimaryLanguage
+	return &retval, nil
+}
+
+// OrganizationPinnedItemsResponse is returned by OrganizationPinnedItems on success.
+type OrganizationPinnedItemsResponse struct {
+	Organization *OrganizationPinnedItemsOrganization `json:"organization"`
+}
+
+// GetOrganization returns OrganizationPinnedItemsResponse.Organization, and is useful for accessing the field via an interface.
+func (v *OrganizationPinnedItemsResponse) GetOrganization() *OrganizationPinnedItemsOrganization {
+	return v.Organization
+}
+
 // OrganizationRepositoriesOrganization includes the requested fields of the GraphQL type Organization.
 type OrganizationRepositoriesOrganization struct {
 	Repositories *OrganizationRepositoriesOrganizationRepositoriesRepositoryConnection `json:"repositories"`
@@ -239,7 +582,7 @@ func (v *OrganizationRepositoriesOrganizationRepositoriesRepositoryConnection) G
 
 // OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
 type OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository struct {
-	DatabaseId      *int                                                                                                                  `json:"databaseId"`
+	FullDatabaseId  *string                                                                                                               `json:"fullDatabaseId"`
 	Id              string                                                                                                                `json:"id"`
 	Name            string                                                                                                                `json:"name"`
 	NameWithOwner   string                                                                                                                `json:"nameWithOwner"`
@@ -264,9 +607,9 @@ type OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRe
 	LicenseInfo     *OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepositoryLicenseInfoLicense                `json:"licenseInfo"`
 }
 
-// GetDatabaseId returns OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository.DatabaseId, and is useful for accessing the field via an interface.
-func (v *OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository) GetDatabaseId() *int {
-	return v.DatabaseId
+// GetFullDatabaseId returns OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository.FullDatabaseId, and is useful for accessing the field via an interface.
+func (v *OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository) GetFullDatabaseId() *string {
+	return v.FullDatabaseId
 }
 
 // GetId returns OrganizationRepositoriesOrganizationRepositoriesRepositoryConnectionNodesRepository.Id, and is useful for accessing the field via an interface.
@@ -571,270 +914,105 @@ type OrganizationResponse struct {
 // GetOrganization returns OrganizationResponse.Organization, and is useful for accessing the field via an interface.
 func (v *OrganizationResponse) GetOrganization() *OrganizationOrganization { return v.Organization }
 
-// OwnerStargazersReposRepositoryOwner includes the requested fields of the GraphQL interface RepositoryOwner.
-//
-// OwnerStargazersReposRepositoryOwner is implemented by the following types:
-// OwnerStargazersReposRepositoryOwnerOrganization
-// OwnerStargazersReposRepositoryOwnerUser
-type OwnerStargazersReposRepositoryOwner interface {
-	implementsGraphQLInterfaceOwnerStargazersReposRepositoryOwner()
-	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
-	GetTypename() *string
-	// GetRepositories returns the interface-field "repositories" from its implementation.
-	GetRepositories() *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection
+// PinnedRepository includes the GraphQL fields of Repository requested by the fragment PinnedRepository.
+type PinnedRepository struct {
+	NameWithOwner   string                                             `json:"nameWithOwner"`
+	Description     *string                                            `json:"description"`
+	Url             string                                             `json:"url"`
+	IsPrivate       bool                                               `json:"isPrivate"`
+	IsFork          bool                                               `json:"isFork"`
+	CreatedAt       time.Time                                          `json:"createdAt"`
+	StargazerCount  int                                                `json:"stargazerCount"`
+	ForkCount       int                                                `json:"forkCount"`
+	Issues          *PinnedRepositoryIssuesIssueConnection             `json:"issues"`
+	PullRequests    *PinnedRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
+	LicenseInfo     *PinnedRepositoryLicenseInfoLicense                `json:"licenseInfo"`
+	PrimaryLanguage *PinnedRepositoryPrimaryLanguage                   `json:"primaryLanguage"`
 }
 
-func (v *OwnerStargazersReposRepositoryOwnerOrganization) implementsGraphQLInterfaceOwnerStargazersReposRepositoryOwner() {
-}
-func (v *OwnerStargazersReposRepositoryOwnerUser) implementsGraphQLInterfaceOwnerStargazersReposRepositoryOwner() {
-}
+// GetNameWithOwner returns PinnedRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetNameWithOwner() string { return v.NameWithOwner }
 
-func __unmarshalOwnerStargazersReposRepositoryOwner(b []byte, v *OwnerStargazersReposRepositoryOwner) error {
-	if string(b) == "null" {
-		return nil
-	}
+// GetDescription returns PinnedRepository.Description, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetDescription() *string { return v.Description }
 
-	var tn struct {
-		TypeName string `json:"__typename"`
-	}
-	err := json.Unmarshal(b, &tn)
-	if err != nil {
-		return err
-	}
+// GetUrl returns PinnedRepository.Url, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetUrl() string { return v.Url }
 
-	switch tn.TypeName {
-	case "Organization":
-		*v = new(OwnerStargazersReposRepositoryOwnerOrganization)
-		return json.Unmarshal(b, *v)
-	case "User":
-		*v = new(OwnerStargazersReposRepositoryOwnerUser)
-		return json.Unmarshal(b, *v)
-	case "":
-		return fmt.Errorf(
-			"response was missing RepositoryOwner.__typename")
-	default:
-		return fmt.Errorf(
-			`unexpected concrete type for OwnerStargazersReposRepositoryOwner: "%v"`, tn.TypeName)
-	}
+// GetIsPrivate returns PinnedRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetIsPrivate() bool { return v.IsPrivate }
+
+// GetIsFork returns PinnedRepository.IsFork, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetIsFork() bool { return v.IsFork }
+
+// GetCreatedAt returns PinnedRepository.CreatedAt, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetCreatedAt() time.Time { return v.CreatedAt }
+
+// GetStargazerCount returns PinnedRepository.StargazerCount, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetStargazerCount() int { return v.StargazerCount }
+
+// GetForkCount returns PinnedRepository.ForkCount, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetForkCount() int { return v.ForkCount }
+
+// GetIssues returns PinnedRepository.Issues, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetIssues() *PinnedRepositoryIssuesIssueConnection { return v.Issues }
+
+// GetPullRequests returns PinnedRepository.PullRequests, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetPullRequests() *PinnedRepositoryPullRequestsPullRequestConnection {
+	return v.PullRequests
 }
 
-func __marshalOwnerStargazersReposRepositoryOwner(v *OwnerStargazersReposRepositoryOwner) ([]byte, error) {
+// GetLicenseInfo returns PinnedRepository.LicenseInfo, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetLicenseInfo() *PinnedRepositoryLicenseInfoLicense { return v.LicenseInfo }
 
-	var typename string
-	switch v := (*v).(type) {
-	case *OwnerStargazersReposRepositoryOwnerOrganization:
-		typename = "Organization"
-
-		result := struct {
-			TypeName string `json:"__typename"`
-			*OwnerStargazersReposRepositoryOwnerOrganization
-		}{typename, v}
-		return json.Marshal(result)
-	case *OwnerStargazersReposRepositoryOwnerUser:
-		typename = "User"
-
-		result := struct {
-			TypeName string `json:"__typename"`
-			*OwnerStargazersReposRepositoryOwnerUser
-		}{typename, v}
-		return json.Marshal(result)
-	case nil:
-		return []byte("null"), nil
-	default:
-		return nil, fmt.Errorf(
-			`unexpected concrete type for OwnerStargazersReposRepositoryOwner: "%T"`, v)
-	}
+// GetPrimaryLanguage returns PinnedRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
+func (v *PinnedRepository) GetPrimaryLanguage() *PinnedRepositoryPrimaryLanguage {
+	return v.PrimaryLanguage
 }
 
-// OwnerStargazersReposRepositoryOwnerOrganization includes the requested fields of the GraphQL type Organization.
-type OwnerStargazersReposRepositoryOwnerOrganization struct {
-	Typename     *string                                                              `json:"__typename"`
-	Repositories *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection `json:"repositories"`
+// PinnedRepositoryIssuesIssueConnection includes the requested fields of the GraphQL type IssueConnection.
+type PinnedRepositoryIssuesIssueConnection struct {
+	TotalCount int `json:"totalCount"`
 }
 
-// GetTypename returns OwnerStargazersReposRepositoryOwnerOrganization.Typename, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerOrganization) GetTypename() *string { return v.Typename }
+// GetTotalCount returns PinnedRepositoryIssuesIssueConnection.TotalCount, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryIssuesIssueConnection) GetTotalCount() int { return v.TotalCount }
 
-// GetRepositories returns OwnerStargazersReposRepositoryOwnerOrganization.Repositories, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerOrganization) GetRepositories() *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection {
-	return v.Repositories
+// PinnedRepositoryLicenseInfoLicense includes the requested fields of the GraphQL type License.
+type PinnedRepositoryLicenseInfoLicense struct {
+	Name     string  `json:"name"`
+	SpdxId   *string `json:"spdxId"`
+	Nickname *string `json:"nickname"`
 }
 
-// OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection includes the requested fields of the GraphQL type RepositoryConnection.
-type OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection struct {
-	TotalCount int                                                                                   `json:"totalCount"`
-	Nodes      []*OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository `json:"nodes"`
+// GetName returns PinnedRepositoryLicenseInfoLicense.Name, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryLicenseInfoLicense) GetName() string { return v.Name }
+
+// GetSpdxId returns PinnedRepositoryLicenseInfoLicense.SpdxId, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryLicenseInfoLicense) GetSpdxId() *string { return v.SpdxId }
+
+// GetNickname returns PinnedRepositoryLicenseInfoLicense.Nickname, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryLicenseInfoLicense) GetNickname() *string { return v.Nickname }
+
+// PinnedRepositoryPrimaryLanguage includes the requested fields of the GraphQL type Language.
+type PinnedRepositoryPrimaryLanguage struct {
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
 }
 
-// GetTotalCount returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection.TotalCount, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection) GetTotalCount() int {
-	return v.TotalCount
+// GetName returns PinnedRepositoryPrimaryLanguage.Name, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryPrimaryLanguage) GetName() string { return v.Name }
+
+// GetColor returns PinnedRepositoryPrimaryLanguage.Color, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryPrimaryLanguage) GetColor() *string { return v.Color }
+
+// PinnedRepositoryPullRequestsPullRequestConnection includes the requested fields of the GraphQL type PullRequestConnection.
+type PinnedRepositoryPullRequestsPullRequestConnection struct {
+	TotalCount int `json:"totalCount"`
 }
 
-// GetNodes returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection.Nodes, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection) GetNodes() []*OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository {
-	return v.Nodes
-}
-
-// OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
-type OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository struct {
-	NameWithOwner  string                                                                                                           `json:"nameWithOwner"`
-	StargazerCount int                                                                                                              `json:"stargazerCount"`
-	Stargazers     *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection `json:"stargazers"`
-}
-
-// GetNameWithOwner returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository) GetNameWithOwner() string {
-	return v.NameWithOwner
-}
-
-// GetStargazerCount returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository.StargazerCount, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository) GetStargazerCount() int {
-	return v.StargazerCount
-}
-
-// GetStargazers returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository.Stargazers, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepository) GetStargazers() *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection {
-	return v.Stargazers
-}
-
-// OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection includes the requested fields of the GraphQL type StargazerConnection.
-type OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection struct {
-	TotalCount int                                                                                                                                  `json:"totalCount"`
-	Edges      []*OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge `json:"edges"`
-}
-
-// GetTotalCount returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection.TotalCount, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection) GetTotalCount() int {
-	return v.TotalCount
-}
-
-// GetEdges returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection.Edges, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnection) GetEdges() []*OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge {
-	return v.Edges
-}
-
-// OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge includes the requested fields of the GraphQL type StargazerEdge.
-type OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge struct {
-	StarredAt time.Time                                                                                                                                  `json:"starredAt"`
-	Node      *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser `json:"node"`
-}
-
-// GetStarredAt returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge.StarredAt, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge) GetStarredAt() time.Time {
-	return v.StarredAt
-}
-
-// GetNode returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge.Node, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdge) GetNode() *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser {
-	return v.Node
-}
-
-// OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser includes the requested fields of the GraphQL type User.
-type OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser struct {
-	Login    string  `json:"login"`
-	Location *string `json:"location"`
-}
-
-// GetLogin returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser.Login, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser) GetLogin() string {
-	return v.Login
-}
-
-// GetLocation returns OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser.Location, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnectionNodesRepositoryStargazersStargazerConnectionEdgesStargazerEdgeNodeUser) GetLocation() *string {
-	return v.Location
-}
-
-// OwnerStargazersReposRepositoryOwnerUser includes the requested fields of the GraphQL type User.
-type OwnerStargazersReposRepositoryOwnerUser struct {
-	Typename     *string                                                              `json:"__typename"`
-	Repositories *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection `json:"repositories"`
-}
-
-// GetTypename returns OwnerStargazersReposRepositoryOwnerUser.Typename, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerUser) GetTypename() *string { return v.Typename }
-
-// GetRepositories returns OwnerStargazersReposRepositoryOwnerUser.Repositories, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposRepositoryOwnerUser) GetRepositories() *OwnerStargazersReposRepositoryOwnerRepositoriesRepositoryConnection {
-	return v.Repositories
-}
-
-// OwnerStargazersReposResponse is returned by OwnerStargazersRepos on success.
-type OwnerStargazersReposResponse struct {
-	RepositoryOwner *OwnerStargazersReposRepositoryOwner `json:"-"`
-}
-
-// GetRepositoryOwner returns OwnerStargazersReposResponse.RepositoryOwner, and is useful for accessing the field via an interface.
-func (v *OwnerStargazersReposResponse) GetRepositoryOwner() *OwnerStargazersReposRepositoryOwner {
-	return v.RepositoryOwner
-}
-
-func (v *OwnerStargazersReposResponse) UnmarshalJSON(b []byte) error {
-
-	if string(b) == "null" {
-		return nil
-	}
-
-	var firstPass struct {
-		*OwnerStargazersReposResponse
-		RepositoryOwner json.RawMessage `json:"repositoryOwner"`
-		graphql.NoUnmarshalJSON
-	}
-	firstPass.OwnerStargazersReposResponse = v
-
-	err := json.Unmarshal(b, &firstPass)
-	if err != nil {
-		return err
-	}
-
-	{
-		dst := &v.RepositoryOwner
-		src := firstPass.RepositoryOwner
-		if len(src) != 0 && string(src) != "null" {
-			*dst = new(OwnerStargazersReposRepositoryOwner)
-			err = __unmarshalOwnerStargazersReposRepositoryOwner(
-				src, *dst)
-			if err != nil {
-				return fmt.Errorf(
-					"unable to unmarshal OwnerStargazersReposResponse.RepositoryOwner: %w", err)
-			}
-		}
-	}
-	return nil
-}
-
-type __premarshalOwnerStargazersReposResponse struct {
-	RepositoryOwner json.RawMessage `json:"repositoryOwner"`
-}
-
-func (v *OwnerStargazersReposResponse) MarshalJSON() ([]byte, error) {
-	premarshaled, err := v.__premarshalJSON()
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(premarshaled)
-}
-
-func (v *OwnerStargazersReposResponse) __premarshalJSON() (*__premarshalOwnerStargazersReposResponse, error) {
-	var retval __premarshalOwnerStargazersReposResponse
-
-	{
-
-		dst := &retval.RepositoryOwner
-		src := v.RepositoryOwner
-		if src != nil {
-			var err error
-			*dst, err = __marshalOwnerStargazersReposRepositoryOwner(
-				src)
-			if err != nil {
-				return nil, fmt.Errorf(
-					"unable to marshal OwnerStargazersReposResponse.RepositoryOwner: %w", err)
-			}
-		}
-	}
-	return &retval, nil
-}
+// GetTotalCount returns PinnedRepositoryPullRequestsPullRequestConnection.TotalCount, and is useful for accessing the field via an interface.
+func (v *PinnedRepositoryPullRequestsPullRequestConnection) GetTotalCount() int { return v.TotalCount }
 
 type ReactionContent string
 
@@ -860,6 +1038,191 @@ var AllReactionContent = []ReactionContent{
 	ReactionContentEyes,
 }
 
+// RepositoriesStargazersNodesNode includes the requested fields of the GraphQL interface Node.
+//
+// RepositoriesStargazersNodesNode is implemented by the following types:
+// RepositoriesStargazersNodesRepository
+// RepositoriesStargazersNodesUserList
+type RepositoriesStargazersNodesNode interface {
+	implementsGraphQLInterfaceRepositoriesStargazersNodesNode()
+	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
+	GetTypename() *string
+}
+
+func (v *RepositoriesStargazersNodesRepository) implementsGraphQLInterfaceRepositoriesStargazersNodesNode() {
+}
+func (v *RepositoriesStargazersNodesUserList) implementsGraphQLInterfaceRepositoriesStargazersNodesNode() {
+}
+
+func __unmarshalRepositoriesStargazersNodesNode(b []byte, v *RepositoriesStargazersNodesNode) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	var tn struct {
+		TypeName string `json:"__typename"`
+	}
+	err := json.Unmarshal(b, &tn)
+	if err != nil {
+		return err
+	}
+
+	switch tn.TypeName {
+	case "Repository":
+		*v = new(RepositoriesStargazersNodesRepository)
+		return json.Unmarshal(b, *v)
+	case "UserList":
+		*v = new(RepositoriesStargazersNodesUserList)
+		return json.Unmarshal(b, *v)
+	case "":
+		return fmt.Errorf(
+			"response was missing Node.__typename")
+	default:
+		return fmt.Errorf(
+			`unexpected concrete type for RepositoriesStargazersNodesNode: "%v"`, tn.TypeName)
+	}
+}
+
+func __marshalRepositoriesStargazersNodesNode(v *RepositoriesStargazersNodesNode) ([]byte, error) {
+
+	var typename string
+	switch v := (*v).(type) {
+	case *RepositoriesStargazersNodesRepository:
+		typename = "Repository"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*RepositoriesStargazersNodesRepository
+		}{typename, v}
+		return json.Marshal(result)
+	case *RepositoriesStargazersNodesUserList:
+		typename = "UserList"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*RepositoriesStargazersNodesUserList
+		}{typename, v}
+		return json.Marshal(result)
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf(
+			`unexpected concrete type for RepositoriesStargazersNodesNode: "%T"`, v)
+	}
+}
+
+// RepositoriesStargazersNodesRepository includes the requested fields of the GraphQL type Repository.
+type RepositoriesStargazersNodesRepository struct {
+	Typename   *string         `json:"__typename"`
+	Id         string          `json:"id"`
+	Stargazers *StargazersPage `json:"stargazers"`
+}
+
+// GetTypename returns RepositoriesStargazersNodesRepository.Typename, and is useful for accessing the field via an interface.
+func (v *RepositoriesStargazersNodesRepository) GetTypename() *string { return v.Typename }
+
+// GetId returns RepositoriesStargazersNodesRepository.Id, and is useful for accessing the field via an interface.
+func (v *RepositoriesStargazersNodesRepository) GetId() string { return v.Id }
+
+// GetStargazers returns RepositoriesStargazersNodesRepository.Stargazers, and is useful for accessing the field via an interface.
+func (v *RepositoriesStargazersNodesRepository) GetStargazers() *StargazersPage { return v.Stargazers }
+
+// RepositoriesStargazersNodesUserList includes the requested fields of the GraphQL type UserList.
+type RepositoriesStargazersNodesUserList struct {
+	Typename *string `json:"__typename"`
+}
+
+// GetTypename returns RepositoriesStargazersNodesUserList.Typename, and is useful for accessing the field via an interface.
+func (v *RepositoriesStargazersNodesUserList) GetTypename() *string { return v.Typename }
+
+// RepositoriesStargazersResponse is returned by RepositoriesStargazers on success.
+type RepositoriesStargazersResponse struct {
+	Nodes []*RepositoriesStargazersNodesNode `json:"-"`
+}
+
+// GetNodes returns RepositoriesStargazersResponse.Nodes, and is useful for accessing the field via an interface.
+func (v *RepositoriesStargazersResponse) GetNodes() []*RepositoriesStargazersNodesNode {
+	return v.Nodes
+}
+
+func (v *RepositoriesStargazersResponse) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*RepositoriesStargazersResponse
+		Nodes []json.RawMessage `json:"nodes"`
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.RepositoriesStargazersResponse = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	{
+		dst := &v.Nodes
+		src := firstPass.Nodes
+		*dst = make(
+			[]*RepositoriesStargazersNodesNode,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			if len(src) != 0 && string(src) != "null" {
+				*dst = new(RepositoriesStargazersNodesNode)
+				err = __unmarshalRepositoriesStargazersNodesNode(
+					src, *dst)
+				if err != nil {
+					return fmt.Errorf(
+						"unable to unmarshal RepositoriesStargazersResponse.Nodes: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type __premarshalRepositoriesStargazersResponse struct {
+	Nodes []json.RawMessage `json:"nodes"`
+}
+
+func (v *RepositoriesStargazersResponse) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *RepositoriesStargazersResponse) __premarshalJSON() (*__premarshalRepositoriesStargazersResponse, error) {
+	var retval __premarshalRepositoriesStargazersResponse
+
+	{
+
+		dst := &retval.Nodes
+		src := v.Nodes
+		*dst = make(
+			[]json.RawMessage,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			if src != nil {
+				var err error
+				*dst, err = __marshalRepositoriesStargazersNodesNode(
+					src)
+				if err != nil {
+					return nil, fmt.Errorf(
+						"unable to marshal RepositoriesStargazersResponse.Nodes: %w", err)
+				}
+			}
+		}
+	}
+	return &retval, nil
+}
+
 type RepositoryContributionType string
 
 const (
@@ -881,6 +1244,7 @@ var AllRepositoryContributionType = []RepositoryContributionType{
 // RepositoryRepository includes the requested fields of the GraphQL type Repository.
 type RepositoryRepository struct {
 	DatabaseId       *int                                                   `json:"databaseId"`
+	Id               string                                                 `json:"id"`
 	Name             string                                                 `json:"name"`
 	NameWithOwner    string                                                 `json:"nameWithOwner"`
 	Description      *string                                                `json:"description"`
@@ -889,8 +1253,10 @@ type RepositoryRepository struct {
 	StargazerCount   int                                                    `json:"stargazerCount"`
 	ForkCount        int                                                    `json:"forkCount"`
 	IsArchived       bool                                                   `json:"isArchived"`
+	IsPrivate        bool                                                   `json:"isPrivate"`
 	Watchers         *RepositoryRepositoryWatchersWatcherConnection         `json:"watchers"`
 	Languages        *RepositoryRepositoryLanguagesLanguageConnection       `json:"languages"`
+	Releases         *RepositoryRepositoryReleasesReleaseConnection         `json:"releases"`
 	Deployments      *RepositoryRepositoryDeploymentsDeploymentConnection   `json:"deployments"`
 	Environments     *RepositoryRepositoryEnvironmentsEnvironmentConnection `json:"environments"`
 	PrimaryLanguage  *RepositoryRepositoryPrimaryLanguage                   `json:"primaryLanguage"`
@@ -903,6 +1269,9 @@ type RepositoryRepository struct {
 
 // GetDatabaseId returns RepositoryRepository.DatabaseId, and is useful for accessing the field via an interface.
 func (v *RepositoryRepository) GetDatabaseId() *int { return v.DatabaseId }
+
+// GetId returns RepositoryRepository.Id, and is useful for accessing the field via an interface.
+func (v *RepositoryRepository) GetId() string { return v.Id }
 
 // GetName returns RepositoryRepository.Name, and is useful for accessing the field via an interface.
 func (v *RepositoryRepository) GetName() string { return v.Name }
@@ -928,6 +1297,9 @@ func (v *RepositoryRepository) GetForkCount() int { return v.ForkCount }
 // GetIsArchived returns RepositoryRepository.IsArchived, and is useful for accessing the field via an interface.
 func (v *RepositoryRepository) GetIsArchived() bool { return v.IsArchived }
 
+// GetIsPrivate returns RepositoryRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *RepositoryRepository) GetIsPrivate() bool { return v.IsPrivate }
+
 // GetWatchers returns RepositoryRepository.Watchers, and is useful for accessing the field via an interface.
 func (v *RepositoryRepository) GetWatchers() *RepositoryRepositoryWatchersWatcherConnection {
 	return v.Watchers
@@ -936,6 +1308,11 @@ func (v *RepositoryRepository) GetWatchers() *RepositoryRepositoryWatchersWatche
 // GetLanguages returns RepositoryRepository.Languages, and is useful for accessing the field via an interface.
 func (v *RepositoryRepository) GetLanguages() *RepositoryRepositoryLanguagesLanguageConnection {
 	return v.Languages
+}
+
+// GetReleases returns RepositoryRepository.Releases, and is useful for accessing the field via an interface.
+func (v *RepositoryRepository) GetReleases() *RepositoryRepositoryReleasesReleaseConnection {
+	return v.Releases
 }
 
 // GetDeployments returns RepositoryRepository.Deployments, and is useful for accessing the field via an interface.
@@ -1012,6 +1389,8 @@ func (v *RepositoryRepository) UnmarshalJSON(b []byte) error {
 type __premarshalRepositoryRepository struct {
 	DatabaseId *int `json:"databaseId"`
 
+	Id string `json:"id"`
+
 	Name string `json:"name"`
 
 	NameWithOwner string `json:"nameWithOwner"`
@@ -1028,9 +1407,13 @@ type __premarshalRepositoryRepository struct {
 
 	IsArchived bool `json:"isArchived"`
 
+	IsPrivate bool `json:"isPrivate"`
+
 	Watchers *RepositoryRepositoryWatchersWatcherConnection `json:"watchers"`
 
 	Languages *RepositoryRepositoryLanguagesLanguageConnection `json:"languages"`
+
+	Releases *RepositoryRepositoryReleasesReleaseConnection `json:"releases"`
 
 	Deployments *RepositoryRepositoryDeploymentsDeploymentConnection `json:"deployments"`
 
@@ -1061,6 +1444,7 @@ func (v *RepositoryRepository) __premarshalJSON() (*__premarshalRepositoryReposi
 	var retval __premarshalRepositoryRepository
 
 	retval.DatabaseId = v.DatabaseId
+	retval.Id = v.Id
 	retval.Name = v.Name
 	retval.NameWithOwner = v.NameWithOwner
 	retval.Description = v.Description
@@ -1069,8 +1453,10 @@ func (v *RepositoryRepository) __premarshalJSON() (*__premarshalRepositoryReposi
 	retval.StargazerCount = v.StargazerCount
 	retval.ForkCount = v.ForkCount
 	retval.IsArchived = v.IsArchived
+	retval.IsPrivate = v.IsPrivate
 	retval.Watchers = v.Watchers
 	retval.Languages = v.Languages
+	retval.Releases = v.Releases
 	retval.Deployments = v.Deployments
 	retval.Environments = v.Environments
 	retval.PrimaryLanguage = v.PrimaryLanguage
@@ -1313,6 +1699,14 @@ func (v *RepositoryRepositoryPullRequestsPullRequestConnection) GetTotalCount() 
 	return v.TotalCount
 }
 
+// RepositoryRepositoryReleasesReleaseConnection includes the requested fields of the GraphQL type ReleaseConnection.
+type RepositoryRepositoryReleasesReleaseConnection struct {
+	TotalCount int `json:"totalCount"`
+}
+
+// GetTotalCount returns RepositoryRepositoryReleasesReleaseConnection.TotalCount, and is useful for accessing the field via an interface.
+func (v *RepositoryRepositoryReleasesReleaseConnection) GetTotalCount() int { return v.TotalCount }
+
 // RepositoryRepositoryWatchersWatcherConnection includes the requested fields of the GraphQL type WatcherConnection.
 type RepositoryRepositoryWatchersWatcherConnection struct {
 	TotalCount int `json:"totalCount"`
@@ -1329,6 +1723,92 @@ type RepositoryResponse struct {
 // GetRepository returns RepositoryResponse.Repository, and is useful for accessing the field via an interface.
 func (v *RepositoryResponse) GetRepository() *RepositoryRepository { return v.Repository }
 
+// RepositoryStargazersRepository includes the requested fields of the GraphQL type Repository.
+type RepositoryStargazersRepository struct {
+	Stargazers *StargazersPage `json:"stargazers"`
+}
+
+// GetStargazers returns RepositoryStargazersRepository.Stargazers, and is useful for accessing the field via an interface.
+func (v *RepositoryStargazersRepository) GetStargazers() *StargazersPage { return v.Stargazers }
+
+// RepositoryStargazersResponse is returned by RepositoryStargazers on success.
+type RepositoryStargazersResponse struct {
+	Repository *RepositoryStargazersRepository `json:"repository"`
+}
+
+// GetRepository returns RepositoryStargazersResponse.Repository, and is useful for accessing the field via an interface.
+func (v *RepositoryStargazersResponse) GetRepository() *RepositoryStargazersRepository {
+	return v.Repository
+}
+
+// RepositoryWatchersRepository includes the requested fields of the GraphQL type Repository.
+type RepositoryWatchersRepository struct {
+	Watchers *RepositoryWatchersRepositoryWatchersWatcherConnection `json:"watchers"`
+}
+
+// GetWatchers returns RepositoryWatchersRepository.Watchers, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepository) GetWatchers() *RepositoryWatchersRepositoryWatchersWatcherConnection {
+	return v.Watchers
+}
+
+// RepositoryWatchersRepositoryWatchersWatcherConnection includes the requested fields of the GraphQL type WatcherConnection.
+type RepositoryWatchersRepositoryWatchersWatcherConnection struct {
+	TotalCount int                                                               `json:"totalCount"`
+	PageInfo   *RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo    `json:"pageInfo"`
+	Nodes      []*RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser `json:"nodes"`
+}
+
+// GetTotalCount returns RepositoryWatchersRepositoryWatchersWatcherConnection.TotalCount, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnection) GetTotalCount() int {
+	return v.TotalCount
+}
+
+// GetPageInfo returns RepositoryWatchersRepositoryWatchersWatcherConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnection) GetPageInfo() *RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo {
+	return v.PageInfo
+}
+
+// GetNodes returns RepositoryWatchersRepositoryWatchersWatcherConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnection) GetNodes() []*RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser {
+	return v.Nodes
+}
+
+// RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser includes the requested fields of the GraphQL type User.
+type RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser struct {
+	Login string `json:"login"`
+}
+
+// GetLogin returns RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser.Login, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnectionNodesUser) GetLogin() string {
+	return v.Login
+}
+
+// RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersRepositoryWatchersWatcherConnectionPageInfo) GetEndCursor() *string {
+	return v.EndCursor
+}
+
+// RepositoryWatchersResponse is returned by RepositoryWatchers on success.
+type RepositoryWatchersResponse struct {
+	Repository *RepositoryWatchersRepository `json:"repository"`
+}
+
+// GetRepository returns RepositoryWatchersResponse.Repository, and is useful for accessing the field via an interface.
+func (v *RepositoryWatchersResponse) GetRepository() *RepositoryWatchersRepository {
+	return v.Repository
+}
+
 type SponsorsGoalKind string
 
 const (
@@ -1339,6 +1819,74 @@ const (
 var AllSponsorsGoalKind = []SponsorsGoalKind{
 	SponsorsGoalKindTotalSponsorsCount,
 	SponsorsGoalKindMonthlySponsorshipAmount,
+}
+
+// Newest first so charts can stop at the start of the displayed window.
+type StargazersPage struct {
+	TotalCount int                                 `json:"totalCount"`
+	PageInfo   *StargazersPagePageInfo             `json:"pageInfo"`
+	Edges      []*StargazersPageEdgesStargazerEdge `json:"edges"`
+}
+
+// GetTotalCount returns StargazersPage.TotalCount, and is useful for accessing the field via an interface.
+func (v *StargazersPage) GetTotalCount() int { return v.TotalCount }
+
+// GetPageInfo returns StargazersPage.PageInfo, and is useful for accessing the field via an interface.
+func (v *StargazersPage) GetPageInfo() *StargazersPagePageInfo { return v.PageInfo }
+
+// GetEdges returns StargazersPage.Edges, and is useful for accessing the field via an interface.
+func (v *StargazersPage) GetEdges() []*StargazersPageEdgesStargazerEdge { return v.Edges }
+
+// StargazersPageEdgesStargazerEdge includes the requested fields of the GraphQL type StargazerEdge.
+type StargazersPageEdgesStargazerEdge struct {
+	StarredAt time.Time                                 `json:"starredAt"`
+	Node      *StargazersPageEdgesStargazerEdgeNodeUser `json:"node"`
+}
+
+// GetStarredAt returns StargazersPageEdgesStargazerEdge.StarredAt, and is useful for accessing the field via an interface.
+func (v *StargazersPageEdgesStargazerEdge) GetStarredAt() time.Time { return v.StarredAt }
+
+// GetNode returns StargazersPageEdgesStargazerEdge.Node, and is useful for accessing the field via an interface.
+func (v *StargazersPageEdgesStargazerEdge) GetNode() *StargazersPageEdgesStargazerEdgeNodeUser {
+	return v.Node
+}
+
+// StargazersPageEdgesStargazerEdgeNodeUser includes the requested fields of the GraphQL type User.
+type StargazersPageEdgesStargazerEdgeNodeUser struct {
+	Login    string  `json:"login"`
+	Location *string `json:"location"`
+}
+
+// GetLogin returns StargazersPageEdgesStargazerEdgeNodeUser.Login, and is useful for accessing the field via an interface.
+func (v *StargazersPageEdgesStargazerEdgeNodeUser) GetLogin() string { return v.Login }
+
+// GetLocation returns StargazersPageEdgesStargazerEdgeNodeUser.Location, and is useful for accessing the field via an interface.
+func (v *StargazersPageEdgesStargazerEdgeNodeUser) GetLocation() *string { return v.Location }
+
+// StargazersPagePageInfo includes the requested fields of the GraphQL type PageInfo.
+type StargazersPagePageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns StargazersPagePageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *StargazersPagePageInfo) GetHasNextPage() bool { return v.HasNextPage }
+
+// GetEndCursor returns StargazersPagePageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *StargazersPagePageInfo) GetEndCursor() *string { return v.EndCursor }
+
+type SubscriptionState string
+
+const (
+	SubscriptionStateUnsubscribed SubscriptionState = "UNSUBSCRIBED"
+	SubscriptionStateSubscribed   SubscriptionState = "SUBSCRIBED"
+	SubscriptionStateIgnored      SubscriptionState = "IGNORED"
+)
+
+var AllSubscriptionState = []SubscriptionState{
+	SubscriptionStateUnsubscribed,
+	SubscriptionStateSubscribed,
+	SubscriptionStateIgnored,
 }
 
 // UserCommitContributionsResponse is returned by UserCommitContributions on success.
@@ -1367,6 +1915,112 @@ type UserCommitContributionsUserContributionsCollection struct {
 // GetTotalCommitContributions returns UserCommitContributionsUserContributionsCollection.TotalCommitContributions, and is useful for accessing the field via an interface.
 func (v *UserCommitContributionsUserContributionsCollection) GetTotalCommitContributions() int {
 	return v.TotalCommitContributions
+}
+
+// UserContributedRepositoriesResponse is returned by UserContributedRepositories on success.
+type UserContributedRepositoriesResponse struct {
+	User *UserContributedRepositoriesUser `json:"user"`
+}
+
+// GetUser returns UserContributedRepositoriesResponse.User, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesResponse) GetUser() *UserContributedRepositoriesUser {
+	return v.User
+}
+
+// UserContributedRepositoriesUser includes the requested fields of the GraphQL type User.
+type UserContributedRepositoriesUser struct {
+	RepositoriesContributedTo *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection `json:"repositoriesContributedTo"`
+}
+
+// GetRepositoriesContributedTo returns UserContributedRepositoriesUser.RepositoriesContributedTo, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUser) GetRepositoriesContributedTo() *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection {
+	return v.RepositoriesContributedTo
+}
+
+// UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection includes the requested fields of the GraphQL type RepositoryConnection.
+type UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection struct {
+	Nodes []*UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository `json:"nodes"`
+}
+
+// GetNodes returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnection) GetNodes() []*UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository {
+	return v.Nodes
+}
+
+// UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository struct {
+	FullDatabaseId *string                                                                                                                 `json:"fullDatabaseId"`
+	NameWithOwner  string                                                                                                                  `json:"nameWithOwner"`
+	Url            string                                                                                                                  `json:"url"`
+	IsPrivate      bool                                                                                                                    `json:"isPrivate"`
+	Languages      *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection `json:"languages"`
+}
+
+// GetFullDatabaseId returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository.FullDatabaseId, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository) GetFullDatabaseId() *string {
+	return v.FullDatabaseId
+}
+
+// GetNameWithOwner returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository) GetNameWithOwner() string {
+	return v.NameWithOwner
+}
+
+// GetUrl returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository.Url, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository) GetUrl() string {
+	return v.Url
+}
+
+// GetIsPrivate returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository) GetIsPrivate() bool {
+	return v.IsPrivate
+}
+
+// GetLanguages returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository.Languages, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepository) GetLanguages() *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection {
+	return v.Languages
+}
+
+// UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection includes the requested fields of the GraphQL type LanguageConnection.
+type UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection struct {
+	Edges []*UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge `json:"edges"`
+}
+
+// GetEdges returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection.Edges, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnection) GetEdges() []*UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge {
+	return v.Edges
+}
+
+// UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge includes the requested fields of the GraphQL type LanguageEdge.
+type UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge struct {
+	Size int                                                                                                                                                  `json:"size"`
+	Node *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage `json:"node"`
+}
+
+// GetSize returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge.Size, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge) GetSize() int {
+	return v.Size
+}
+
+// GetNode returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge.Node, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdge) GetNode() *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage {
+	return v.Node
+}
+
+// UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage includes the requested fields of the GraphQL type Language.
+type UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage struct {
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+// GetName returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage.Name, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage) GetName() string {
+	return v.Name
+}
+
+// GetColor returns UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage.Color, and is useful for accessing the field via an interface.
+func (v *UserContributedRepositoriesUserRepositoriesContributedToRepositoryConnectionNodesRepositoryLanguagesLanguageConnectionEdgesLanguageEdgeNodeLanguage) GetColor() *string {
+	return v.Color
 }
 
 // UserContributionCommitsResponse is returned by UserContributionCommits on success.
@@ -1512,11 +2166,17 @@ func (v *UserFollowersUser) GetFollowing() *UserFollowersUserFollowingUserConnec
 // UserFollowersUserFollowersUserConnection includes the requested fields of the GraphQL type UserConnection.
 type UserFollowersUserFollowersUserConnection struct {
 	TotalCount int                                                  `json:"totalCount"`
+	PageInfo   *UserFollowersUserFollowersUserConnectionPageInfo    `json:"pageInfo"`
 	Nodes      []*UserFollowersUserFollowersUserConnectionNodesUser `json:"nodes"`
 }
 
 // GetTotalCount returns UserFollowersUserFollowersUserConnection.TotalCount, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowersUserConnection) GetTotalCount() int { return v.TotalCount }
+
+// GetPageInfo returns UserFollowersUserFollowersUserConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowersUserConnection) GetPageInfo() *UserFollowersUserFollowersUserConnectionPageInfo {
+	return v.PageInfo
+}
 
 // GetNodes returns UserFollowersUserFollowersUserConnection.Nodes, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowersUserConnection) GetNodes() []*UserFollowersUserFollowersUserConnectionNodesUser {
@@ -1539,14 +2199,34 @@ func (v *UserFollowersUserFollowersUserConnectionNodesUser) GetName() *string { 
 // GetAvatarUrl returns UserFollowersUserFollowersUserConnectionNodesUser.AvatarUrl, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowersUserConnectionNodesUser) GetAvatarUrl() string { return v.AvatarUrl }
 
+// UserFollowersUserFollowersUserConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserFollowersUserFollowersUserConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns UserFollowersUserFollowersUserConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowersUserConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns UserFollowersUserFollowersUserConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowersUserConnectionPageInfo) GetEndCursor() *string { return v.EndCursor }
+
 // UserFollowersUserFollowingUserConnection includes the requested fields of the GraphQL type UserConnection.
 type UserFollowersUserFollowingUserConnection struct {
 	TotalCount int                                                  `json:"totalCount"`
+	PageInfo   *UserFollowersUserFollowingUserConnectionPageInfo    `json:"pageInfo"`
 	Nodes      []*UserFollowersUserFollowingUserConnectionNodesUser `json:"nodes"`
 }
 
 // GetTotalCount returns UserFollowersUserFollowingUserConnection.TotalCount, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowingUserConnection) GetTotalCount() int { return v.TotalCount }
+
+// GetPageInfo returns UserFollowersUserFollowingUserConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowingUserConnection) GetPageInfo() *UserFollowersUserFollowingUserConnectionPageInfo {
+	return v.PageInfo
+}
 
 // GetNodes returns UserFollowersUserFollowingUserConnection.Nodes, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowingUserConnection) GetNodes() []*UserFollowersUserFollowingUserConnectionNodesUser {
@@ -1568,6 +2248,20 @@ func (v *UserFollowersUserFollowingUserConnectionNodesUser) GetName() *string { 
 
 // GetAvatarUrl returns UserFollowersUserFollowingUserConnectionNodesUser.AvatarUrl, and is useful for accessing the field via an interface.
 func (v *UserFollowersUserFollowingUserConnectionNodesUser) GetAvatarUrl() string { return v.AvatarUrl }
+
+// UserFollowersUserFollowingUserConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserFollowersUserFollowingUserConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns UserFollowersUserFollowingUserConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowingUserConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns UserFollowersUserFollowingUserConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserFollowersUserFollowingUserConnectionPageInfo) GetEndCursor() *string { return v.EndCursor }
 
 // UserIsocalendarResponse is returned by UserIsocalendar on success.
 type UserIsocalendarResponse struct {
@@ -1651,6 +2345,386 @@ func (v *UserIsocalendarUserContributionsCollectionContributionCalendarWeeksCont
 	return v.Color
 }
 
+// UserListItemsNode includes the requested fields of the GraphQL interface Node.
+//
+// UserListItemsNode is implemented by the following types:
+// UserListItemsNodeRepository
+// UserListItemsNodeUserList
+type UserListItemsNode interface {
+	implementsGraphQLInterfaceUserListItemsNode()
+	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
+	GetTypename() *string
+}
+
+func (v *UserListItemsNodeRepository) implementsGraphQLInterfaceUserListItemsNode() {}
+func (v *UserListItemsNodeUserList) implementsGraphQLInterfaceUserListItemsNode()   {}
+
+func __unmarshalUserListItemsNode(b []byte, v *UserListItemsNode) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	var tn struct {
+		TypeName string `json:"__typename"`
+	}
+	err := json.Unmarshal(b, &tn)
+	if err != nil {
+		return err
+	}
+
+	switch tn.TypeName {
+	case "Repository":
+		*v = new(UserListItemsNodeRepository)
+		return json.Unmarshal(b, *v)
+	case "UserList":
+		*v = new(UserListItemsNodeUserList)
+		return json.Unmarshal(b, *v)
+	case "":
+		return fmt.Errorf(
+			"response was missing Node.__typename")
+	default:
+		return fmt.Errorf(
+			`unexpected concrete type for UserListItemsNode: "%v"`, tn.TypeName)
+	}
+}
+
+func __marshalUserListItemsNode(v *UserListItemsNode) ([]byte, error) {
+
+	var typename string
+	switch v := (*v).(type) {
+	case *UserListItemsNodeRepository:
+		typename = "Repository"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*UserListItemsNodeRepository
+		}{typename, v}
+		return json.Marshal(result)
+	case *UserListItemsNodeUserList:
+		typename = "UserList"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*UserListItemsNodeUserList
+		}{typename, v}
+		return json.Marshal(result)
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf(
+			`unexpected concrete type for UserListItemsNode: "%T"`, v)
+	}
+}
+
+// UserListItemsNodeRepository includes the requested fields of the GraphQL type Repository.
+type UserListItemsNodeRepository struct {
+	Typename *string `json:"__typename"`
+}
+
+// GetTypename returns UserListItemsNodeRepository.Typename, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeRepository) GetTypename() *string { return v.Typename }
+
+// UserListItemsNodeUserList includes the requested fields of the GraphQL type UserList.
+type UserListItemsNodeUserList struct {
+	Typename *string                                                `json:"__typename"`
+	Items    *UserListItemsNodeUserListItemsUserListItemsConnection `json:"items"`
+}
+
+// GetTypename returns UserListItemsNodeUserList.Typename, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserList) GetTypename() *string { return v.Typename }
+
+// GetItems returns UserListItemsNodeUserList.Items, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserList) GetItems() *UserListItemsNodeUserListItemsUserListItemsConnection {
+	return v.Items
+}
+
+// UserListItemsNodeUserListItemsUserListItemsConnection includes the requested fields of the GraphQL type UserListItemsConnection.
+type UserListItemsNodeUserListItemsUserListItemsConnection struct {
+	PageInfo *UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo            `json:"pageInfo"`
+	Nodes    []UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems `json:"-"`
+}
+
+// GetPageInfo returns UserListItemsNodeUserListItemsUserListItemsConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnection) GetPageInfo() *UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo {
+	return v.PageInfo
+}
+
+// GetNodes returns UserListItemsNodeUserListItemsUserListItemsConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnection) GetNodes() []UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems {
+	return v.Nodes
+}
+
+func (v *UserListItemsNodeUserListItemsUserListItemsConnection) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*UserListItemsNodeUserListItemsUserListItemsConnection
+		Nodes []json.RawMessage `json:"nodes"`
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.UserListItemsNodeUserListItemsUserListItemsConnection = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	{
+		dst := &v.Nodes
+		src := firstPass.Nodes
+		*dst = make(
+			[]UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			if len(src) != 0 && string(src) != "null" {
+				err = __unmarshalUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems(
+					src, dst)
+				if err != nil {
+					return fmt.Errorf(
+						"unable to unmarshal UserListItemsNodeUserListItemsUserListItemsConnection.Nodes: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type __premarshalUserListItemsNodeUserListItemsUserListItemsConnection struct {
+	PageInfo *UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo `json:"pageInfo"`
+
+	Nodes []json.RawMessage `json:"nodes"`
+}
+
+func (v *UserListItemsNodeUserListItemsUserListItemsConnection) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *UserListItemsNodeUserListItemsUserListItemsConnection) __premarshalJSON() (*__premarshalUserListItemsNodeUserListItemsUserListItemsConnection, error) {
+	var retval __premarshalUserListItemsNodeUserListItemsUserListItemsConnection
+
+	retval.PageInfo = v.PageInfo
+	{
+
+		dst := &retval.Nodes
+		src := v.Nodes
+		*dst = make(
+			[]json.RawMessage,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			var err error
+			*dst, err = __marshalUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems(
+				&src)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"unable to marshal UserListItemsNodeUserListItemsUserListItemsConnection.Nodes: %w", err)
+			}
+		}
+	}
+	return &retval, nil
+}
+
+// UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository struct {
+	Typename        *string                                                                              `json:"__typename"`
+	NameWithOwner   string                                                                               `json:"nameWithOwner"`
+	IsPrivate       bool                                                                                 `json:"isPrivate"`
+	PrimaryLanguage *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage `json:"primaryLanguage"`
+}
+
+// GetTypename returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository.Typename, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository) GetTypename() *string {
+	return v.Typename
+}
+
+// GetNameWithOwner returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository) GetNameWithOwner() string {
+	return v.NameWithOwner
+}
+
+// GetIsPrivate returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository) GetIsPrivate() bool {
+	return v.IsPrivate
+}
+
+// GetPrimaryLanguage returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository) GetPrimaryLanguage() *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage {
+	return v.PrimaryLanguage
+}
+
+// UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage includes the requested fields of the GraphQL type Language.
+type UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage struct {
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+// GetName returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage.Name, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage) GetName() string {
+	return v.Name
+}
+
+// GetColor returns UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage.Color, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage) GetColor() *string {
+	return v.Color
+}
+
+// UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems includes the requested fields of the GraphQL interface UserListItems.
+//
+// UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems is implemented by the following types:
+// UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository
+type UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems interface {
+	implementsGraphQLInterfaceUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems()
+	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
+	GetTypename() *string
+}
+
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository) implementsGraphQLInterfaceUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems() {
+}
+
+func __unmarshalUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems(b []byte, v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	var tn struct {
+		TypeName string `json:"__typename"`
+	}
+	err := json.Unmarshal(b, &tn)
+	if err != nil {
+		return err
+	}
+
+	switch tn.TypeName {
+	case "Repository":
+		*v = new(UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository)
+		return json.Unmarshal(b, *v)
+	case "":
+		return fmt.Errorf(
+			"response was missing UserListItems.__typename")
+	default:
+		return fmt.Errorf(
+			`unexpected concrete type for UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems: "%v"`, tn.TypeName)
+	}
+}
+
+func __marshalUserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems(v *UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems) ([]byte, error) {
+
+	var typename string
+	switch v := (*v).(type) {
+	case *UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository:
+		typename = "Repository"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*UserListItemsNodeUserListItemsUserListItemsConnectionNodesRepository
+		}{typename, v}
+		return json.Marshal(result)
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf(
+			`unexpected concrete type for UserListItemsNodeUserListItemsUserListItemsConnectionNodesUserListItems: "%T"`, v)
+	}
+}
+
+// UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserListItemsNodeUserListItemsUserListItemsConnectionPageInfo) GetEndCursor() *string {
+	return v.EndCursor
+}
+
+// UserListItemsResponse is returned by UserListItems on success.
+type UserListItemsResponse struct {
+	Node *UserListItemsNode `json:"-"`
+}
+
+// GetNode returns UserListItemsResponse.Node, and is useful for accessing the field via an interface.
+func (v *UserListItemsResponse) GetNode() *UserListItemsNode { return v.Node }
+
+func (v *UserListItemsResponse) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*UserListItemsResponse
+		Node json.RawMessage `json:"node"`
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.UserListItemsResponse = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	{
+		dst := &v.Node
+		src := firstPass.Node
+		if len(src) != 0 && string(src) != "null" {
+			*dst = new(UserListItemsNode)
+			err = __unmarshalUserListItemsNode(
+				src, *dst)
+			if err != nil {
+				return fmt.Errorf(
+					"unable to unmarshal UserListItemsResponse.Node: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+type __premarshalUserListItemsResponse struct {
+	Node json.RawMessage `json:"node"`
+}
+
+func (v *UserListItemsResponse) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *UserListItemsResponse) __premarshalJSON() (*__premarshalUserListItemsResponse, error) {
+	var retval __premarshalUserListItemsResponse
+
+	{
+
+		dst := &retval.Node
+		src := v.Node
+		if src != nil {
+			var err error
+			*dst, err = __marshalUserListItemsNode(
+				src)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"unable to marshal UserListItemsResponse.Node: %w", err)
+			}
+		}
+	}
+	return &retval, nil
+}
+
 // UserListsResponse is returned by UserLists on success.
 type UserListsResponse struct {
 	User *UserListsUser `json:"user"`
@@ -1683,11 +2757,15 @@ func (v *UserListsUserListsUserListConnection) GetNodes() []*UserListsUserListsU
 
 // UserListsUserListsUserListConnectionNodesUserList includes the requested fields of the GraphQL type UserList.
 type UserListsUserListsUserListConnectionNodesUserList struct {
+	Id          string                                                                         `json:"id"`
 	Name        string                                                                         `json:"name"`
 	Description *string                                                                        `json:"description"`
 	IsPrivate   bool                                                                           `json:"isPrivate"`
 	Items       *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection `json:"items"`
 }
+
+// GetId returns UserListsUserListsUserListConnectionNodesUserList.Id, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserList) GetId() string { return v.Id }
 
 // GetName returns UserListsUserListsUserListConnectionNodesUserList.Name, and is useful for accessing the field via an interface.
 func (v *UserListsUserListsUserListConnectionNodesUserList) GetName() string { return v.Name }
@@ -1708,12 +2786,18 @@ func (v *UserListsUserListsUserListConnectionNodesUserList) GetItems() *UserList
 // UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection includes the requested fields of the GraphQL type UserListItemsConnection.
 type UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection struct {
 	TotalCount int                                                                                               `json:"totalCount"`
+	PageInfo   *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo            `json:"pageInfo"`
 	Nodes      []UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesUserListItems `json:"-"`
 }
 
 // GetTotalCount returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection.TotalCount, and is useful for accessing the field via an interface.
 func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection) GetTotalCount() int {
 	return v.TotalCount
+}
+
+// GetPageInfo returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection) GetPageInfo() *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo {
+	return v.PageInfo
 }
 
 // GetNodes returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection.Nodes, and is useful for accessing the field via an interface.
@@ -1763,6 +2847,8 @@ func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConn
 type __premarshalUserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection struct {
 	TotalCount int `json:"totalCount"`
 
+	PageInfo *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo `json:"pageInfo"`
+
 	Nodes []json.RawMessage `json:"nodes"`
 }
 
@@ -1778,6 +2864,7 @@ func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConn
 	var retval __premarshalUserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnection
 
 	retval.TotalCount = v.TotalCount
+	retval.PageInfo = v.PageInfo
 	{
 
 		dst := &retval.Nodes
@@ -1801,11 +2888,12 @@ func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConn
 
 // UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
 type UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository struct {
-	Typename       *string `json:"__typename"`
-	NameWithOwner  string  `json:"nameWithOwner"`
-	Description    *string `json:"description"`
-	IsPrivate      bool    `json:"isPrivate"`
-	StargazerCount int     `json:"stargazerCount"`
+	Typename        *string                                                                                                      `json:"__typename"`
+	NameWithOwner   string                                                                                                       `json:"nameWithOwner"`
+	Description     *string                                                                                                      `json:"description"`
+	IsPrivate       bool                                                                                                         `json:"isPrivate"`
+	StargazerCount  int                                                                                                          `json:"stargazerCount"`
+	PrimaryLanguage *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage `json:"primaryLanguage"`
 }
 
 // GetTypename returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository.Typename, and is useful for accessing the field via an interface.
@@ -1831,6 +2919,27 @@ func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConn
 // GetStargazerCount returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository.StargazerCount, and is useful for accessing the field via an interface.
 func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository) GetStargazerCount() int {
 	return v.StargazerCount
+}
+
+// GetPrimaryLanguage returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepository) GetPrimaryLanguage() *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage {
+	return v.PrimaryLanguage
+}
+
+// UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage includes the requested fields of the GraphQL type Language.
+type UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage struct {
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+// GetName returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage.Name, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage) GetName() string {
+	return v.Name
+}
+
+// GetColor returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage.Color, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesRepositoryPrimaryLanguage) GetColor() *string {
+	return v.Color
 }
 
 // UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesUserListItems includes the requested fields of the GraphQL interface UserListItems.
@@ -1890,6 +2999,22 @@ func __marshalUserListsUserListsUserListConnectionNodesUserListItemsUserListItem
 		return nil, fmt.Errorf(
 			`unexpected concrete type for UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionNodesUserListItems: "%T"`, v)
 	}
+}
+
+// UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserListsUserListsUserListConnectionNodesUserListItemsUserListItemsConnectionPageInfo) GetEndCursor() *string {
+	return v.EndCursor
 }
 
 // UserNotableResponse is returned by UserNotable on success.
@@ -2513,6 +3638,347 @@ func (v *UserNotableUserRepositoriesContributedToRepositoryConnectionPageInfo) G
 	return v.EndCursor
 }
 
+// UserPinnedItemsResponse is returned by UserPinnedItems on success.
+type UserPinnedItemsResponse struct {
+	User *UserPinnedItemsUser `json:"user"`
+}
+
+// GetUser returns UserPinnedItemsResponse.User, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsResponse) GetUser() *UserPinnedItemsUser { return v.User }
+
+// UserPinnedItemsUser includes the requested fields of the GraphQL type User.
+type UserPinnedItemsUser struct {
+	PinnedItems *UserPinnedItemsUserPinnedItemsPinnableItemConnection `json:"pinnedItems"`
+}
+
+// GetPinnedItems returns UserPinnedItemsUser.PinnedItems, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUser) GetPinnedItems() *UserPinnedItemsUserPinnedItemsPinnableItemConnection {
+	return v.PinnedItems
+}
+
+// UserPinnedItemsUserPinnedItemsPinnableItemConnection includes the requested fields of the GraphQL type PinnableItemConnection.
+type UserPinnedItemsUserPinnedItemsPinnableItemConnection struct {
+	Nodes []UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem `json:"-"`
+}
+
+// GetNodes returns UserPinnedItemsUserPinnedItemsPinnableItemConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnection) GetNodes() []UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem {
+	return v.Nodes
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnection) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*UserPinnedItemsUserPinnedItemsPinnableItemConnection
+		Nodes []json.RawMessage `json:"nodes"`
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.UserPinnedItemsUserPinnedItemsPinnableItemConnection = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	{
+		dst := &v.Nodes
+		src := firstPass.Nodes
+		*dst = make(
+			[]UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			if len(src) != 0 && string(src) != "null" {
+				err = __unmarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem(
+					src, dst)
+				if err != nil {
+					return fmt.Errorf(
+						"unable to unmarshal UserPinnedItemsUserPinnedItemsPinnableItemConnection.Nodes: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type __premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnection struct {
+	Nodes []json.RawMessage `json:"nodes"`
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnection) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnection) __premarshalJSON() (*__premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnection, error) {
+	var retval __premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnection
+
+	{
+
+		dst := &retval.Nodes
+		src := v.Nodes
+		*dst = make(
+			[]json.RawMessage,
+			len(src))
+		for i, src := range src {
+			dst := &(*dst)[i]
+			var err error
+			*dst, err = __marshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem(
+				&src)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"unable to marshal UserPinnedItemsUserPinnedItemsPinnableItemConnection.Nodes: %w", err)
+			}
+		}
+	}
+	return &retval, nil
+}
+
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist includes the requested fields of the GraphQL type Gist.
+type UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist struct {
+	Typename *string `json:"__typename"`
+}
+
+// GetTypename returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist.Typename, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist) GetTypename() *string {
+	return v.Typename
+}
+
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem includes the requested fields of the GraphQL interface PinnableItem.
+//
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem is implemented by the following types:
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository
+type UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem interface {
+	implementsGraphQLInterfaceUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem()
+	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
+	GetTypename() *string
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist) implementsGraphQLInterfaceUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem() {
+}
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) implementsGraphQLInterfaceUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem() {
+}
+
+func __unmarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem(b []byte, v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	var tn struct {
+		TypeName string `json:"__typename"`
+	}
+	err := json.Unmarshal(b, &tn)
+	if err != nil {
+		return err
+	}
+
+	switch tn.TypeName {
+	case "Gist":
+		*v = new(UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist)
+		return json.Unmarshal(b, *v)
+	case "Repository":
+		*v = new(UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository)
+		return json.Unmarshal(b, *v)
+	case "":
+		return fmt.Errorf(
+			"response was missing PinnableItem.__typename")
+	default:
+		return fmt.Errorf(
+			`unexpected concrete type for UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem: "%v"`, tn.TypeName)
+	}
+}
+
+func __marshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem(v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem) ([]byte, error) {
+
+	var typename string
+	switch v := (*v).(type) {
+	case *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist:
+		typename = "Gist"
+
+		result := struct {
+			TypeName string `json:"__typename"`
+			*UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesGist
+		}{typename, v}
+		return json.Marshal(result)
+	case *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository:
+		typename = "Repository"
+
+		premarshaled, err := v.__premarshalJSON()
+		if err != nil {
+			return nil, err
+		}
+		result := struct {
+			TypeName string `json:"__typename"`
+			*__premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository
+		}{typename, premarshaled}
+		return json.Marshal(result)
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf(
+			`unexpected concrete type for UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesPinnableItem: "%T"`, v)
+	}
+}
+
+// UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository struct {
+	Typename         *string `json:"__typename"`
+	PinnedRepository `json:"-"`
+}
+
+// GetTypename returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.Typename, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetTypename() *string {
+	return v.Typename
+}
+
+// GetNameWithOwner returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetNameWithOwner() string {
+	return v.PinnedRepository.NameWithOwner
+}
+
+// GetDescription returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.Description, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetDescription() *string {
+	return v.PinnedRepository.Description
+}
+
+// GetUrl returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.Url, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetUrl() string {
+	return v.PinnedRepository.Url
+}
+
+// GetIsPrivate returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetIsPrivate() bool {
+	return v.PinnedRepository.IsPrivate
+}
+
+// GetIsFork returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.IsFork, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetIsFork() bool {
+	return v.PinnedRepository.IsFork
+}
+
+// GetCreatedAt returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.CreatedAt, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetCreatedAt() time.Time {
+	return v.PinnedRepository.CreatedAt
+}
+
+// GetStargazerCount returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.StargazerCount, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetStargazerCount() int {
+	return v.PinnedRepository.StargazerCount
+}
+
+// GetForkCount returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.ForkCount, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetForkCount() int {
+	return v.PinnedRepository.ForkCount
+}
+
+// GetIssues returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.Issues, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetIssues() *PinnedRepositoryIssuesIssueConnection {
+	return v.PinnedRepository.Issues
+}
+
+// GetPullRequests returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.PullRequests, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetPullRequests() *PinnedRepositoryPullRequestsPullRequestConnection {
+	return v.PinnedRepository.PullRequests
+}
+
+// GetLicenseInfo returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.LicenseInfo, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetLicenseInfo() *PinnedRepositoryLicenseInfoLicense {
+	return v.PinnedRepository.LicenseInfo
+}
+
+// GetPrimaryLanguage returns UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) GetPrimaryLanguage() *PinnedRepositoryPrimaryLanguage {
+	return v.PinnedRepository.PrimaryLanguage
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.PinnedRepository)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository struct {
+	Typename *string `json:"__typename"`
+
+	NameWithOwner string `json:"nameWithOwner"`
+
+	Description *string `json:"description"`
+
+	Url string `json:"url"`
+
+	IsPrivate bool `json:"isPrivate"`
+
+	IsFork bool `json:"isFork"`
+
+	CreatedAt time.Time `json:"createdAt"`
+
+	StargazerCount int `json:"stargazerCount"`
+
+	ForkCount int `json:"forkCount"`
+
+	Issues *PinnedRepositoryIssuesIssueConnection `json:"issues"`
+
+	PullRequests *PinnedRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
+
+	LicenseInfo *PinnedRepositoryLicenseInfoLicense `json:"licenseInfo"`
+
+	PrimaryLanguage *PinnedRepositoryPrimaryLanguage `json:"primaryLanguage"`
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository) __premarshalJSON() (*__premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository, error) {
+	var retval __premarshalUserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository
+
+	retval.Typename = v.Typename
+	retval.NameWithOwner = v.PinnedRepository.NameWithOwner
+	retval.Description = v.PinnedRepository.Description
+	retval.Url = v.PinnedRepository.Url
+	retval.IsPrivate = v.PinnedRepository.IsPrivate
+	retval.IsFork = v.PinnedRepository.IsFork
+	retval.CreatedAt = v.PinnedRepository.CreatedAt
+	retval.StargazerCount = v.PinnedRepository.StargazerCount
+	retval.ForkCount = v.PinnedRepository.ForkCount
+	retval.Issues = v.PinnedRepository.Issues
+	retval.PullRequests = v.PinnedRepository.PullRequests
+	retval.LicenseInfo = v.PinnedRepository.LicenseInfo
+	retval.PrimaryLanguage = v.PinnedRepository.PrimaryLanguage
+	return &retval, nil
+}
+
 // UserReactionsResponse is returned by UserReactions on success.
 type UserReactionsResponse struct {
 	User *UserReactionsUser `json:"user"`
@@ -2745,34 +4211,36 @@ func (v *UserRepositoriesUserRepositoriesRepositoryConnection) GetNodes() []*Use
 
 // UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
 type UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository struct {
-	DatabaseId      *int                                                                                                  `json:"databaseId"`
-	Id              string                                                                                                `json:"id"`
-	Name            string                                                                                                `json:"name"`
-	NameWithOwner   string                                                                                                `json:"nameWithOwner"`
-	Description     *string                                                                                               `json:"description"`
-	Url             string                                                                                                `json:"url"`
-	IsPrivate       bool                                                                                                  `json:"isPrivate"`
-	IsFork          bool                                                                                                  `json:"isFork"`
-	CreatedAt       time.Time                                                                                             `json:"createdAt"`
-	PushedAt        *time.Time                                                                                            `json:"pushedAt"`
-	UpdatedAt       *time.Time                                                                                            `json:"updatedAt"`
-	StargazerCount  int                                                                                                   `json:"stargazerCount"`
-	ForkCount       int                                                                                                   `json:"forkCount"`
-	Issues          *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryIssuesIssueConnection             `json:"issues"`
-	PullRequests    *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
-	Watchers        *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryWatchersWatcherConnection         `json:"watchers"`
-	PrimaryLanguage *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPrimaryLanguage                   `json:"primaryLanguage"`
-	Languages       *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryLanguagesLanguageConnection       `json:"languages"`
-	DiskUsage       *int                                                                                                  `json:"diskUsage"`
-	Releases        *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryReleasesReleaseConnection         `json:"releases"`
-	Packages        *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPackagesPackageConnection         `json:"packages"`
-	Deployments     *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryDeploymentsDeploymentConnection   `json:"deployments"`
-	LicenseInfo     *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryLicenseInfoLicense                `json:"licenseInfo"`
+	FullDatabaseId     *string                                                                                               `json:"fullDatabaseId"`
+	Id                 string                                                                                                `json:"id"`
+	Name               string                                                                                                `json:"name"`
+	NameWithOwner      string                                                                                                `json:"nameWithOwner"`
+	Description        *string                                                                                               `json:"description"`
+	Url                string                                                                                                `json:"url"`
+	IsPrivate          bool                                                                                                  `json:"isPrivate"`
+	IsFork             bool                                                                                                  `json:"isFork"`
+	CreatedAt          time.Time                                                                                             `json:"createdAt"`
+	PushedAt           *time.Time                                                                                            `json:"pushedAt"`
+	UpdatedAt          *time.Time                                                                                            `json:"updatedAt"`
+	StargazerCount     int                                                                                                   `json:"stargazerCount"`
+	ForkCount          int                                                                                                   `json:"forkCount"`
+	ViewerSubscription *SubscriptionState                                                                                    `json:"viewerSubscription"`
+	ViewerHasStarred   bool                                                                                                  `json:"viewerHasStarred"`
+	Issues             *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryIssuesIssueConnection             `json:"issues"`
+	PullRequests       *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
+	Watchers           *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryWatchersWatcherConnection         `json:"watchers"`
+	PrimaryLanguage    *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPrimaryLanguage                   `json:"primaryLanguage"`
+	Languages          *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryLanguagesLanguageConnection       `json:"languages"`
+	DiskUsage          *int                                                                                                  `json:"diskUsage"`
+	Releases           *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryReleasesReleaseConnection         `json:"releases"`
+	Packages           *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryPackagesPackageConnection         `json:"packages"`
+	Deployments        *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryDeploymentsDeploymentConnection   `json:"deployments"`
+	LicenseInfo        *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepositoryLicenseInfoLicense                `json:"licenseInfo"`
 }
 
-// GetDatabaseId returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.DatabaseId, and is useful for accessing the field via an interface.
-func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) GetDatabaseId() *int {
-	return v.DatabaseId
+// GetFullDatabaseId returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.FullDatabaseId, and is useful for accessing the field via an interface.
+func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) GetFullDatabaseId() *string {
+	return v.FullDatabaseId
 }
 
 // GetId returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.Id, and is useful for accessing the field via an interface.
@@ -2833,6 +4301,16 @@ func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) Ge
 // GetForkCount returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.ForkCount, and is useful for accessing the field via an interface.
 func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) GetForkCount() int {
 	return v.ForkCount
+}
+
+// GetViewerSubscription returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.ViewerSubscription, and is useful for accessing the field via an interface.
+func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) GetViewerSubscription() *SubscriptionState {
+	return v.ViewerSubscription
+}
+
+// GetViewerHasStarred returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.ViewerHasStarred, and is useful for accessing the field via an interface.
+func (v *UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository) GetViewerHasStarred() bool {
+	return v.ViewerHasStarred
 }
 
 // GetIssues returns UserRepositoriesUserRepositoriesRepositoryConnectionNodesRepository.Issues, and is useful for accessing the field via an interface.
@@ -3067,6 +4545,66 @@ type UserResponse struct {
 // GetUser returns UserResponse.User, and is useful for accessing the field via an interface.
 func (v *UserResponse) GetUser() *UserUser { return v.User }
 
+// UserStarredNamesResponse is returned by UserStarredNames on success.
+type UserStarredNamesResponse struct {
+	User *UserStarredNamesUser `json:"user"`
+}
+
+// GetUser returns UserStarredNamesResponse.User, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesResponse) GetUser() *UserStarredNamesUser { return v.User }
+
+// UserStarredNamesUser includes the requested fields of the GraphQL type User.
+type UserStarredNamesUser struct {
+	StarredRepositories *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection `json:"starredRepositories"`
+}
+
+// GetStarredRepositories returns UserStarredNamesUser.StarredRepositories, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUser) GetStarredRepositories() *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection {
+	return v.StarredRepositories
+}
+
+// UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection includes the requested fields of the GraphQL type StarredRepositoryConnection.
+type UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection struct {
+	PageInfo *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo          `json:"pageInfo"`
+	Nodes    []*UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository `json:"nodes"`
+}
+
+// GetPageInfo returns UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection) GetPageInfo() *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo {
+	return v.PageInfo
+}
+
+// GetNodes returns UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnection) GetNodes() []*UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository {
+	return v.Nodes
+}
+
+// UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository struct {
+	NameWithOwner string `json:"nameWithOwner"`
+}
+
+// GetNameWithOwner returns UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionNodesRepository) GetNameWithOwner() string {
+	return v.NameWithOwner
+}
+
+// UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
+}
+
+// GetHasNextPage returns UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
+}
+
+// GetEndCursor returns UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserStarredNamesUserStarredRepositoriesStarredRepositoryConnectionPageInfo) GetEndCursor() *string {
+	return v.EndCursor
+}
+
 // UserStarredRepositoriesResponse is returned by UserStarredRepositories on success.
 type UserStarredRepositoriesResponse struct {
 	User *UserStarredRepositoriesUser `json:"user"`
@@ -3122,6 +4660,7 @@ type UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEd
 	NameWithOwner   string                                                                                                                                              `json:"nameWithOwner"`
 	Description     *string                                                                                                                                             `json:"description"`
 	Url             string                                                                                                                                              `json:"url"`
+	IsPrivate       bool                                                                                                                                                `json:"isPrivate"`
 	IsFork          bool                                                                                                                                                `json:"isFork"`
 	StargazerCount  int                                                                                                                                                 `json:"stargazerCount"`
 	ForkCount       int                                                                                                                                                 `json:"forkCount"`
@@ -3144,6 +4683,11 @@ func (v *UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnecti
 // GetUrl returns UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEdgesStarredRepositoryEdgeNodeRepository.Url, and is useful for accessing the field via an interface.
 func (v *UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEdgesStarredRepositoryEdgeNodeRepository) GetUrl() string {
 	return v.Url
+}
+
+// GetIsPrivate returns UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEdgesStarredRepositoryEdgeNodeRepository.IsPrivate, and is useful for accessing the field via an interface.
+func (v *UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEdgesStarredRepositoryEdgeNodeRepository) GetIsPrivate() bool {
+	return v.IsPrivate
 }
 
 // GetIsFork returns UserStarredRepositoriesUserStarredRepositoriesStarredRepositoryConnectionEdgesStarredRepositoryEdgeNodeRepository.IsFork, and is useful for accessing the field via an interface.
@@ -3238,6 +4782,7 @@ type UserUser struct {
 	DatabaseId               *int                                                              `json:"databaseId"`
 	Id                       string                                                            `json:"id"`
 	Login                    string                                                            `json:"login"`
+	OwnsToken                bool                                                              `json:"ownsToken"`
 	Name                     *string                                                           `json:"name"`
 	Location                 *string                                                           `json:"location"`
 	CreatedAt                time.Time                                                         `json:"createdAt"`
@@ -3270,6 +4815,9 @@ func (v *UserUser) GetId() string { return v.Id }
 
 // GetLogin returns UserUser.Login, and is useful for accessing the field via an interface.
 func (v *UserUser) GetLogin() string { return v.Login }
+
+// GetOwnsToken returns UserUser.OwnsToken, and is useful for accessing the field via an interface.
+func (v *UserUser) GetOwnsToken() bool { return v.OwnsToken }
 
 // GetName returns UserUser.Name, and is useful for accessing the field via an interface.
 func (v *UserUser) GetName() *string { return v.Name }
@@ -3467,339 +5015,64 @@ type UserUserWatchingRepositoryConnection struct {
 // GetTotalCount returns UserUserWatchingRepositoryConnection.TotalCount, and is useful for accessing the field via an interface.
 func (v *UserUserWatchingRepositoryConnection) GetTotalCount() int { return v.TotalCount }
 
-// ViewerPinnedItemsResponse is returned by ViewerPinnedItems on success.
-type ViewerPinnedItemsResponse struct {
-	Viewer *ViewerPinnedItemsViewerUser `json:"viewer"`
+// UserWatchingResponse is returned by UserWatching on success.
+type UserWatchingResponse struct {
+	User *UserWatchingUser `json:"user"`
 }
 
-// GetViewer returns ViewerPinnedItemsResponse.Viewer, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsResponse) GetViewer() *ViewerPinnedItemsViewerUser { return v.Viewer }
+// GetUser returns UserWatchingResponse.User, and is useful for accessing the field via an interface.
+func (v *UserWatchingResponse) GetUser() *UserWatchingUser { return v.User }
 
-// ViewerPinnedItemsViewerUser includes the requested fields of the GraphQL type User.
-type ViewerPinnedItemsViewerUser struct {
-	PinnedItems *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection `json:"pinnedItems"`
+// UserWatchingUser includes the requested fields of the GraphQL type User.
+type UserWatchingUser struct {
+	Watching *UserWatchingUserWatchingRepositoryConnection `json:"watching"`
 }
 
-// GetPinnedItems returns ViewerPinnedItemsViewerUser.PinnedItems, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUser) GetPinnedItems() *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection {
-	return v.PinnedItems
+// GetWatching returns UserWatchingUser.Watching, and is useful for accessing the field via an interface.
+func (v *UserWatchingUser) GetWatching() *UserWatchingUserWatchingRepositoryConnection {
+	return v.Watching
 }
 
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection includes the requested fields of the GraphQL type PinnableItemConnection.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection struct {
-	TotalCount int                                                                             `json:"totalCount"`
-	Nodes      []ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem `json:"-"`
+// UserWatchingUserWatchingRepositoryConnection includes the requested fields of the GraphQL type RepositoryConnection.
+type UserWatchingUserWatchingRepositoryConnection struct {
+	PageInfo *UserWatchingUserWatchingRepositoryConnectionPageInfo          `json:"pageInfo"`
+	Nodes    []*UserWatchingUserWatchingRepositoryConnectionNodesRepository `json:"nodes"`
 }
 
-// GetTotalCount returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection.TotalCount, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection) GetTotalCount() int {
-	return v.TotalCount
+// GetPageInfo returns UserWatchingUserWatchingRepositoryConnection.PageInfo, and is useful for accessing the field via an interface.
+func (v *UserWatchingUserWatchingRepositoryConnection) GetPageInfo() *UserWatchingUserWatchingRepositoryConnectionPageInfo {
+	return v.PageInfo
 }
 
-// GetNodes returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection.Nodes, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection) GetNodes() []ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem {
+// GetNodes returns UserWatchingUserWatchingRepositoryConnection.Nodes, and is useful for accessing the field via an interface.
+func (v *UserWatchingUserWatchingRepositoryConnection) GetNodes() []*UserWatchingUserWatchingRepositoryConnectionNodesRepository {
 	return v.Nodes
 }
 
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection) UnmarshalJSON(b []byte) error {
-
-	if string(b) == "null" {
-		return nil
-	}
-
-	var firstPass struct {
-		*ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection
-		Nodes []json.RawMessage `json:"nodes"`
-		graphql.NoUnmarshalJSON
-	}
-	firstPass.ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection = v
-
-	err := json.Unmarshal(b, &firstPass)
-	if err != nil {
-		return err
-	}
-
-	{
-		dst := &v.Nodes
-		src := firstPass.Nodes
-		*dst = make(
-			[]ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem,
-			len(src))
-		for i, src := range src {
-			dst := &(*dst)[i]
-			if len(src) != 0 && string(src) != "null" {
-				err = __unmarshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem(
-					src, dst)
-				if err != nil {
-					return fmt.Errorf(
-						"unable to unmarshal ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection.Nodes: %w", err)
-				}
-			}
-		}
-	}
-	return nil
+// UserWatchingUserWatchingRepositoryConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
+type UserWatchingUserWatchingRepositoryConnectionNodesRepository struct {
+	NameWithOwner string `json:"nameWithOwner"`
 }
 
-type __premarshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection struct {
-	TotalCount int `json:"totalCount"`
-
-	Nodes []json.RawMessage `json:"nodes"`
-}
-
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection) MarshalJSON() ([]byte, error) {
-	premarshaled, err := v.__premarshalJSON()
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(premarshaled)
-}
-
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection) __premarshalJSON() (*__premarshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection, error) {
-	var retval __premarshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection
-
-	retval.TotalCount = v.TotalCount
-	{
-
-		dst := &retval.Nodes
-		src := v.Nodes
-		*dst = make(
-			[]json.RawMessage,
-			len(src))
-		for i, src := range src {
-			dst := &(*dst)[i]
-			var err error
-			*dst, err = __marshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem(
-				&src)
-			if err != nil {
-				return nil, fmt.Errorf(
-					"unable to marshal ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnection.Nodes: %w", err)
-			}
-		}
-	}
-	return &retval, nil
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist includes the requested fields of the GraphQL type Gist.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist struct {
-	Typename *string `json:"__typename"`
-}
-
-// GetTypename returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist.Typename, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist) GetTypename() *string {
-	return v.Typename
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem includes the requested fields of the GraphQL interface PinnableItem.
-//
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem is implemented by the following types:
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem interface {
-	implementsGraphQLInterfaceViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem()
-	// GetTypename returns the receiver's concrete GraphQL type-name (see interface doc for possible values).
-	GetTypename() *string
-}
-
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist) implementsGraphQLInterfaceViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem() {
-}
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) implementsGraphQLInterfaceViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem() {
-}
-
-func __unmarshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem(b []byte, v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem) error {
-	if string(b) == "null" {
-		return nil
-	}
-
-	var tn struct {
-		TypeName string `json:"__typename"`
-	}
-	err := json.Unmarshal(b, &tn)
-	if err != nil {
-		return err
-	}
-
-	switch tn.TypeName {
-	case "Gist":
-		*v = new(ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist)
-		return json.Unmarshal(b, *v)
-	case "Repository":
-		*v = new(ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository)
-		return json.Unmarshal(b, *v)
-	case "":
-		return fmt.Errorf(
-			"response was missing PinnableItem.__typename")
-	default:
-		return fmt.Errorf(
-			`unexpected concrete type for ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem: "%v"`, tn.TypeName)
-	}
-}
-
-func __marshalViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem(v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem) ([]byte, error) {
-
-	var typename string
-	switch v := (*v).(type) {
-	case *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist:
-		typename = "Gist"
-
-		result := struct {
-			TypeName string `json:"__typename"`
-			*ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesGist
-		}{typename, v}
-		return json.Marshal(result)
-	case *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository:
-		typename = "Repository"
-
-		result := struct {
-			TypeName string `json:"__typename"`
-			*ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository
-		}{typename, v}
-		return json.Marshal(result)
-	case nil:
-		return []byte("null"), nil
-	default:
-		return nil, fmt.Errorf(
-			`unexpected concrete type for ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem: "%T"`, v)
-	}
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository includes the requested fields of the GraphQL type Repository.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository struct {
-	Typename        *string                                                                                                       `json:"__typename"`
-	NameWithOwner   string                                                                                                        `json:"nameWithOwner"`
-	Description     *string                                                                                                       `json:"description"`
-	Url             string                                                                                                        `json:"url"`
-	IsPrivate       bool                                                                                                          `json:"isPrivate"`
-	IsFork          bool                                                                                                          `json:"isFork"`
-	CreatedAt       time.Time                                                                                                     `json:"createdAt"`
-	StargazerCount  int                                                                                                           `json:"stargazerCount"`
-	ForkCount       int                                                                                                           `json:"forkCount"`
-	Issues          *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection             `json:"issues"`
-	PullRequests    *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection `json:"pullRequests"`
-	LicenseInfo     *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense                `json:"licenseInfo"`
-	PrimaryLanguage *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage                   `json:"primaryLanguage"`
-}
-
-// GetTypename returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.Typename, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetTypename() *string {
-	return v.Typename
-}
-
-// GetNameWithOwner returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetNameWithOwner() string {
+// GetNameWithOwner returns UserWatchingUserWatchingRepositoryConnectionNodesRepository.NameWithOwner, and is useful for accessing the field via an interface.
+func (v *UserWatchingUserWatchingRepositoryConnectionNodesRepository) GetNameWithOwner() string {
 	return v.NameWithOwner
 }
 
-// GetDescription returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.Description, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetDescription() *string {
-	return v.Description
+// UserWatchingUserWatchingRepositoryConnectionPageInfo includes the requested fields of the GraphQL type PageInfo.
+type UserWatchingUserWatchingRepositoryConnectionPageInfo struct {
+	HasNextPage bool    `json:"hasNextPage"`
+	EndCursor   *string `json:"endCursor"`
 }
 
-// GetUrl returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.Url, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetUrl() string {
-	return v.Url
+// GetHasNextPage returns UserWatchingUserWatchingRepositoryConnectionPageInfo.HasNextPage, and is useful for accessing the field via an interface.
+func (v *UserWatchingUserWatchingRepositoryConnectionPageInfo) GetHasNextPage() bool {
+	return v.HasNextPage
 }
 
-// GetIsPrivate returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.IsPrivate, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetIsPrivate() bool {
-	return v.IsPrivate
-}
-
-// GetIsFork returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.IsFork, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetIsFork() bool {
-	return v.IsFork
-}
-
-// GetCreatedAt returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.CreatedAt, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetCreatedAt() time.Time {
-	return v.CreatedAt
-}
-
-// GetStargazerCount returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.StargazerCount, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetStargazerCount() int {
-	return v.StargazerCount
-}
-
-// GetForkCount returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.ForkCount, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetForkCount() int {
-	return v.ForkCount
-}
-
-// GetIssues returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.Issues, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetIssues() *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection {
-	return v.Issues
-}
-
-// GetPullRequests returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.PullRequests, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetPullRequests() *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection {
-	return v.PullRequests
-}
-
-// GetLicenseInfo returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.LicenseInfo, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetLicenseInfo() *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense {
-	return v.LicenseInfo
-}
-
-// GetPrimaryLanguage returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository.PrimaryLanguage, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository) GetPrimaryLanguage() *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage {
-	return v.PrimaryLanguage
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection includes the requested fields of the GraphQL type IssueConnection.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection struct {
-	TotalCount int `json:"totalCount"`
-}
-
-// GetTotalCount returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection.TotalCount, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryIssuesIssueConnection) GetTotalCount() int {
-	return v.TotalCount
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense includes the requested fields of the GraphQL type License.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense struct {
-	Name     string  `json:"name"`
-	SpdxId   *string `json:"spdxId"`
-	Nickname *string `json:"nickname"`
-}
-
-// GetName returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense.Name, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense) GetName() string {
-	return v.Name
-}
-
-// GetSpdxId returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense.SpdxId, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense) GetSpdxId() *string {
-	return v.SpdxId
-}
-
-// GetNickname returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense.Nickname, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryLicenseInfoLicense) GetNickname() *string {
-	return v.Nickname
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage includes the requested fields of the GraphQL type Language.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage struct {
-	Name  string  `json:"name"`
-	Color *string `json:"color"`
-}
-
-// GetName returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage.Name, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage) GetName() string {
-	return v.Name
-}
-
-// GetColor returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage.Color, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPrimaryLanguage) GetColor() *string {
-	return v.Color
-}
-
-// ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection includes the requested fields of the GraphQL type PullRequestConnection.
-type ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection struct {
-	TotalCount int `json:"totalCount"`
-}
-
-// GetTotalCount returns ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection.TotalCount, and is useful for accessing the field via an interface.
-func (v *ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepositoryPullRequestsPullRequestConnection) GetTotalCount() int {
-	return v.TotalCount
+// GetEndCursor returns UserWatchingUserWatchingRepositoryConnectionPageInfo.EndCursor, and is useful for accessing the field via an interface.
+func (v *UserWatchingUserWatchingRepositoryConnectionPageInfo) GetEndCursor() *string {
+	return v.EndCursor
 }
 
 // ViewerSponsorsResponse is returned by ViewerSponsors on success.
@@ -4597,6 +5870,7 @@ func (v *__OrganizationInput) GetLogin() string { return v.Login }
 type __OrganizationMembersInput struct {
 	Login string  `json:"login"`
 	First int     `json:"first"`
+	Size  int     `json:"size"`
 	After *string `json:"after"`
 }
 
@@ -4606,8 +5880,23 @@ func (v *__OrganizationMembersInput) GetLogin() string { return v.Login }
 // GetFirst returns __OrganizationMembersInput.First, and is useful for accessing the field via an interface.
 func (v *__OrganizationMembersInput) GetFirst() int { return v.First }
 
+// GetSize returns __OrganizationMembersInput.Size, and is useful for accessing the field via an interface.
+func (v *__OrganizationMembersInput) GetSize() int { return v.Size }
+
 // GetAfter returns __OrganizationMembersInput.After, and is useful for accessing the field via an interface.
 func (v *__OrganizationMembersInput) GetAfter() *string { return v.After }
+
+// __OrganizationPinnedItemsInput is used internally by genqlient
+type __OrganizationPinnedItemsInput struct {
+	Login string `json:"login"`
+	First int    `json:"first"`
+}
+
+// GetLogin returns __OrganizationPinnedItemsInput.Login, and is useful for accessing the field via an interface.
+func (v *__OrganizationPinnedItemsInput) GetLogin() string { return v.Login }
+
+// GetFirst returns __OrganizationPinnedItemsInput.First, and is useful for accessing the field via an interface.
+func (v *__OrganizationPinnedItemsInput) GetFirst() int { return v.First }
 
 // __OrganizationRepositoriesInput is used internally by genqlient
 type __OrganizationRepositoriesInput struct {
@@ -4625,21 +5914,13 @@ func (v *__OrganizationRepositoriesInput) GetFirst() int { return v.First }
 // GetAfter returns __OrganizationRepositoriesInput.After, and is useful for accessing the field via an interface.
 func (v *__OrganizationRepositoriesInput) GetAfter() *string { return v.After }
 
-// __OwnerStargazersReposInput is used internally by genqlient
-type __OwnerStargazersReposInput struct {
-	Login     string `json:"login"`
-	RepoFirst int    `json:"repoFirst"`
-	StarFirst int    `json:"starFirst"`
+// __RepositoriesStargazersInput is used internally by genqlient
+type __RepositoriesStargazersInput struct {
+	Ids []string `json:"ids"`
 }
 
-// GetLogin returns __OwnerStargazersReposInput.Login, and is useful for accessing the field via an interface.
-func (v *__OwnerStargazersReposInput) GetLogin() string { return v.Login }
-
-// GetRepoFirst returns __OwnerStargazersReposInput.RepoFirst, and is useful for accessing the field via an interface.
-func (v *__OwnerStargazersReposInput) GetRepoFirst() int { return v.RepoFirst }
-
-// GetStarFirst returns __OwnerStargazersReposInput.StarFirst, and is useful for accessing the field via an interface.
-func (v *__OwnerStargazersReposInput) GetStarFirst() int { return v.StarFirst }
+// GetIds returns __RepositoriesStargazersInput.Ids, and is useful for accessing the field via an interface.
+func (v *__RepositoriesStargazersInput) GetIds() []string { return v.Ids }
 
 // __RepositoryInput is used internally by genqlient
 type __RepositoryInput struct {
@@ -4652,6 +5933,42 @@ func (v *__RepositoryInput) GetLogin() string { return v.Login }
 
 // GetRepo returns __RepositoryInput.Repo, and is useful for accessing the field via an interface.
 func (v *__RepositoryInput) GetRepo() string { return v.Repo }
+
+// __RepositoryStargazersInput is used internally by genqlient
+type __RepositoryStargazersInput struct {
+	Owner string  `json:"owner"`
+	Name  string  `json:"name"`
+	After *string `json:"after"`
+}
+
+// GetOwner returns __RepositoryStargazersInput.Owner, and is useful for accessing the field via an interface.
+func (v *__RepositoryStargazersInput) GetOwner() string { return v.Owner }
+
+// GetName returns __RepositoryStargazersInput.Name, and is useful for accessing the field via an interface.
+func (v *__RepositoryStargazersInput) GetName() string { return v.Name }
+
+// GetAfter returns __RepositoryStargazersInput.After, and is useful for accessing the field via an interface.
+func (v *__RepositoryStargazersInput) GetAfter() *string { return v.After }
+
+// __RepositoryWatchersInput is used internally by genqlient
+type __RepositoryWatchersInput struct {
+	Owner string  `json:"owner"`
+	Name  string  `json:"name"`
+	First int     `json:"first"`
+	After *string `json:"after"`
+}
+
+// GetOwner returns __RepositoryWatchersInput.Owner, and is useful for accessing the field via an interface.
+func (v *__RepositoryWatchersInput) GetOwner() string { return v.Owner }
+
+// GetName returns __RepositoryWatchersInput.Name, and is useful for accessing the field via an interface.
+func (v *__RepositoryWatchersInput) GetName() string { return v.Name }
+
+// GetFirst returns __RepositoryWatchersInput.First, and is useful for accessing the field via an interface.
+func (v *__RepositoryWatchersInput) GetFirst() int { return v.First }
+
+// GetAfter returns __RepositoryWatchersInput.After, and is useful for accessing the field via an interface.
+func (v *__RepositoryWatchersInput) GetAfter() *string { return v.After }
 
 // __UserCommitContributionsInput is used internally by genqlient
 type __UserCommitContributionsInput struct {
@@ -4668,6 +5985,18 @@ func (v *__UserCommitContributionsInput) GetFrom() time.Time { return v.From }
 
 // GetTo returns __UserCommitContributionsInput.To, and is useful for accessing the field via an interface.
 func (v *__UserCommitContributionsInput) GetTo() time.Time { return v.To }
+
+// __UserContributedRepositoriesInput is used internally by genqlient
+type __UserContributedRepositoriesInput struct {
+	Login string `json:"login"`
+	First int    `json:"first"`
+}
+
+// GetLogin returns __UserContributedRepositoriesInput.Login, and is useful for accessing the field via an interface.
+func (v *__UserContributedRepositoriesInput) GetLogin() string { return v.Login }
+
+// GetFirst returns __UserContributedRepositoriesInput.First, and is useful for accessing the field via an interface.
+func (v *__UserContributedRepositoriesInput) GetFirst() int { return v.First }
 
 // __UserContributionCommitsInput is used internally by genqlient
 type __UserContributionCommitsInput struct {
@@ -4703,9 +6032,13 @@ func (v *__UserContributionPullRequestsInput) GetLogin() string { return v.Login
 
 // __UserFollowersInput is used internally by genqlient
 type __UserFollowersInput struct {
-	Login string `json:"login"`
-	First int    `json:"first"`
-	Size  int    `json:"size"`
+	Login          string  `json:"login"`
+	First          int     `json:"first"`
+	Size           int     `json:"size"`
+	Followers      bool    `json:"followers"`
+	FollowersAfter *string `json:"followersAfter"`
+	Following      bool    `json:"following"`
+	FollowingAfter *string `json:"followingAfter"`
 }
 
 // GetLogin returns __UserFollowersInput.Login, and is useful for accessing the field via an interface.
@@ -4716,6 +6049,18 @@ func (v *__UserFollowersInput) GetFirst() int { return v.First }
 
 // GetSize returns __UserFollowersInput.Size, and is useful for accessing the field via an interface.
 func (v *__UserFollowersInput) GetSize() int { return v.Size }
+
+// GetFollowers returns __UserFollowersInput.Followers, and is useful for accessing the field via an interface.
+func (v *__UserFollowersInput) GetFollowers() bool { return v.Followers }
+
+// GetFollowersAfter returns __UserFollowersInput.FollowersAfter, and is useful for accessing the field via an interface.
+func (v *__UserFollowersInput) GetFollowersAfter() *string { return v.FollowersAfter }
+
+// GetFollowing returns __UserFollowersInput.Following, and is useful for accessing the field via an interface.
+func (v *__UserFollowersInput) GetFollowing() bool { return v.Following }
+
+// GetFollowingAfter returns __UserFollowersInput.FollowingAfter, and is useful for accessing the field via an interface.
+func (v *__UserFollowersInput) GetFollowingAfter() *string { return v.FollowingAfter }
 
 // __UserInput is used internally by genqlient
 type __UserInput struct {
@@ -4740,6 +6085,22 @@ func (v *__UserIsocalendarInput) GetFrom() time.Time { return v.From }
 
 // GetTo returns __UserIsocalendarInput.To, and is useful for accessing the field via an interface.
 func (v *__UserIsocalendarInput) GetTo() time.Time { return v.To }
+
+// __UserListItemsInput is used internally by genqlient
+type __UserListItemsInput struct {
+	Id    string  `json:"id"`
+	First int     `json:"first"`
+	After *string `json:"after"`
+}
+
+// GetId returns __UserListItemsInput.Id, and is useful for accessing the field via an interface.
+func (v *__UserListItemsInput) GetId() string { return v.Id }
+
+// GetFirst returns __UserListItemsInput.First, and is useful for accessing the field via an interface.
+func (v *__UserListItemsInput) GetFirst() int { return v.First }
+
+// GetAfter returns __UserListItemsInput.After, and is useful for accessing the field via an interface.
+func (v *__UserListItemsInput) GetAfter() *string { return v.After }
 
 // __UserListsInput is used internally by genqlient
 type __UserListsInput struct {
@@ -4781,11 +6142,25 @@ func (v *__UserNotableInput) GetTypes() []RepositoryContributionType { return v.
 // GetSelf returns __UserNotableInput.Self, and is useful for accessing the field via an interface.
 func (v *__UserNotableInput) GetSelf() *bool { return v.Self }
 
+// __UserPinnedItemsInput is used internally by genqlient
+type __UserPinnedItemsInput struct {
+	Login string `json:"login"`
+	First int    `json:"first"`
+}
+
+// GetLogin returns __UserPinnedItemsInput.Login, and is useful for accessing the field via an interface.
+func (v *__UserPinnedItemsInput) GetLogin() string { return v.Login }
+
+// GetFirst returns __UserPinnedItemsInput.First, and is useful for accessing the field via an interface.
+func (v *__UserPinnedItemsInput) GetFirst() int { return v.First }
+
 // __UserReactionsInput is used internally by genqlient
 type __UserReactionsInput struct {
 	Login         string `json:"login"`
 	IssuesFirst   int    `json:"issuesFirst"`
 	CommentsFirst int    `json:"commentsFirst"`
+	WithIssues    bool   `json:"withIssues"`
+	WithComments  bool   `json:"withComments"`
 }
 
 // GetLogin returns __UserReactionsInput.Login, and is useful for accessing the field via an interface.
@@ -4797,6 +6172,12 @@ func (v *__UserReactionsInput) GetIssuesFirst() int { return v.IssuesFirst }
 // GetCommentsFirst returns __UserReactionsInput.CommentsFirst, and is useful for accessing the field via an interface.
 func (v *__UserReactionsInput) GetCommentsFirst() int { return v.CommentsFirst }
 
+// GetWithIssues returns __UserReactionsInput.WithIssues, and is useful for accessing the field via an interface.
+func (v *__UserReactionsInput) GetWithIssues() bool { return v.WithIssues }
+
+// GetWithComments returns __UserReactionsInput.WithComments, and is useful for accessing the field via an interface.
+func (v *__UserReactionsInput) GetWithComments() bool { return v.WithComments }
+
 // __UserRepositoriesContributedToInput is used internally by genqlient
 type __UserRepositoriesContributedToInput struct {
 	Login string `json:"login"`
@@ -4807,9 +6188,10 @@ func (v *__UserRepositoriesContributedToInput) GetLogin() string { return v.Logi
 
 // __UserRepositoriesInput is used internally by genqlient
 type __UserRepositoriesInput struct {
-	Login string  `json:"login"`
-	First int     `json:"first"`
-	After *string `json:"after"`
+	Login      string  `json:"login"`
+	First      int     `json:"first"`
+	After      *string `json:"after"`
+	TokenOwner bool    `json:"tokenOwner"`
 }
 
 // GetLogin returns __UserRepositoriesInput.Login, and is useful for accessing the field via an interface.
@@ -4820,6 +6202,21 @@ func (v *__UserRepositoriesInput) GetFirst() int { return v.First }
 
 // GetAfter returns __UserRepositoriesInput.After, and is useful for accessing the field via an interface.
 func (v *__UserRepositoriesInput) GetAfter() *string { return v.After }
+
+// GetTokenOwner returns __UserRepositoriesInput.TokenOwner, and is useful for accessing the field via an interface.
+func (v *__UserRepositoriesInput) GetTokenOwner() bool { return v.TokenOwner }
+
+// __UserStarredNamesInput is used internally by genqlient
+type __UserStarredNamesInput struct {
+	Login string  `json:"login"`
+	After *string `json:"after"`
+}
+
+// GetLogin returns __UserStarredNamesInput.Login, and is useful for accessing the field via an interface.
+func (v *__UserStarredNamesInput) GetLogin() string { return v.Login }
+
+// GetAfter returns __UserStarredNamesInput.After, and is useful for accessing the field via an interface.
+func (v *__UserStarredNamesInput) GetAfter() *string { return v.After }
 
 // __UserStarredRepositoriesInput is used internally by genqlient
 type __UserStarredRepositoriesInput struct {
@@ -4833,13 +6230,17 @@ func (v *__UserStarredRepositoriesInput) GetLogin() string { return v.Login }
 // GetFirst returns __UserStarredRepositoriesInput.First, and is useful for accessing the field via an interface.
 func (v *__UserStarredRepositoriesInput) GetFirst() int { return v.First }
 
-// __ViewerPinnedItemsInput is used internally by genqlient
-type __ViewerPinnedItemsInput struct {
-	First int `json:"first"`
+// __UserWatchingInput is used internally by genqlient
+type __UserWatchingInput struct {
+	Login string  `json:"login"`
+	After *string `json:"after"`
 }
 
-// GetFirst returns __ViewerPinnedItemsInput.First, and is useful for accessing the field via an interface.
-func (v *__ViewerPinnedItemsInput) GetFirst() int { return v.First }
+// GetLogin returns __UserWatchingInput.Login, and is useful for accessing the field via an interface.
+func (v *__UserWatchingInput) GetLogin() string { return v.Login }
+
+// GetAfter returns __UserWatchingInput.After, and is useful for accessing the field via an interface.
+func (v *__UserWatchingInput) GetAfter() *string { return v.After }
 
 // __ViewerSponsorsInput is used internally by genqlient
 type __ViewerSponsorsInput struct {
@@ -4920,7 +6321,7 @@ func Organization(
 
 // The query executed by OrganizationMembers.
 const OrganizationMembers_Operation = `
-query OrganizationMembers ($login: String!, $first: Int!, $after: String) {
+query OrganizationMembers ($login: String!, $first: Int!, $size: Int!, $after: String) {
 	organization(login: $login) {
 		membersWithRole(first: $first, after: $after) {
 			totalCount
@@ -4931,7 +6332,7 @@ query OrganizationMembers ($login: String!, $first: Int!, $after: String) {
 			nodes {
 				login
 				name
-				avatarUrl
+				avatarUrl(size: $size)
 			}
 		}
 	}
@@ -4943,6 +6344,7 @@ func OrganizationMembers(
 	client_ graphql.Client,
 	login string,
 	first int,
+	size int,
 	after *string,
 ) (data_ *OrganizationMembersResponse, err_ error) {
 	req_ := &graphql.Request{
@@ -4951,11 +6353,78 @@ func OrganizationMembers(
 		Variables: &__OrganizationMembersInput{
 			Login: login,
 			First: first,
+			Size:  size,
 			After: after,
 		},
 	}
 
 	data_ = &OrganizationMembersResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by OrganizationPinnedItems.
+const OrganizationPinnedItems_Operation = `
+query OrganizationPinnedItems ($login: String!, $first: Int!) {
+	organization(login: $login) {
+		pinnedItems(first: $first, types: [REPOSITORY]) {
+			nodes {
+				__typename
+				... PinnedRepository
+			}
+		}
+	}
+}
+fragment PinnedRepository on Repository {
+	nameWithOwner
+	description
+	url
+	isPrivate
+	isFork
+	createdAt
+	stargazerCount
+	forkCount
+	issues(states: OPEN) {
+		totalCount
+	}
+	pullRequests(states: OPEN) {
+		totalCount
+	}
+	licenseInfo {
+		name
+		spdxId
+		nickname
+	}
+	primaryLanguage {
+		name
+		color
+	}
+}
+`
+
+func OrganizationPinnedItems(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	login string,
+	first int,
+) (data_ *OrganizationPinnedItemsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "OrganizationPinnedItems",
+		Query:  OrganizationPinnedItems_Operation,
+		Variables: &__OrganizationPinnedItemsInput{
+			Login: login,
+			First: first,
+		},
+	}
+
+	data_ = &OrganizationPinnedItemsResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(
@@ -4978,7 +6447,7 @@ query OrganizationRepositories ($login: String!, $first: Int!, $after: String) {
 				endCursor
 			}
 			nodes {
-				databaseId
+				fullDatabaseId
 				id
 				name
 				nameWithOwner
@@ -5066,50 +6535,50 @@ func OrganizationRepositories(
 	return data_, err_
 }
 
-// The query executed by OwnerStargazersRepos.
-const OwnerStargazersRepos_Operation = `
-query OwnerStargazersRepos ($login: String!, $repoFirst: Int!, $starFirst: Int!) {
-	repositoryOwner(login: $login) {
+// The query executed by RepositoriesStargazers.
+const RepositoriesStargazers_Operation = `
+query RepositoriesStargazers ($ids: [ID!]!) {
+	nodes(ids: $ids) {
 		__typename
-		repositories(first: $repoFirst, ownerAffiliations: [OWNER], orderBy: {field:STARGAZERS,direction:DESC}) {
-			totalCount
-			nodes {
-				nameWithOwner
-				stargazerCount
-				stargazers(first: $starFirst, orderBy: {field:STARRED_AT,direction:DESC}) {
-					totalCount
-					edges {
-						starredAt
-						node {
-							login
-							location
-						}
-					}
-				}
+		... on Repository {
+			id
+			stargazers(first: 100, orderBy: {field:STARRED_AT,direction:DESC}) {
+				... StargazersPage
 			}
+		}
+	}
+}
+fragment StargazersPage on StargazerConnection {
+	totalCount
+	pageInfo {
+		hasNextPage
+		endCursor
+	}
+	edges {
+		starredAt
+		node {
+			login
+			location
 		}
 	}
 }
 `
 
-func OwnerStargazersRepos(
+// The first page of several repositories, by node ID.
+func RepositoriesStargazers(
 	ctx_ context.Context,
 	client_ graphql.Client,
-	login string,
-	repoFirst int,
-	starFirst int,
-) (data_ *OwnerStargazersReposResponse, err_ error) {
+	ids []string,
+) (data_ *RepositoriesStargazersResponse, err_ error) {
 	req_ := &graphql.Request{
-		OpName: "OwnerStargazersRepos",
-		Query:  OwnerStargazersRepos_Operation,
-		Variables: &__OwnerStargazersReposInput{
-			Login:     login,
-			RepoFirst: repoFirst,
-			StarFirst: starFirst,
+		OpName: "RepositoriesStargazers",
+		Query:  RepositoriesStargazers_Operation,
+		Variables: &__RepositoriesStargazersInput{
+			Ids: ids,
 		},
 	}
 
-	data_ = &OwnerStargazersReposResponse{}
+	data_ = &RepositoriesStargazersResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(
@@ -5126,6 +6595,7 @@ const Repository_Operation = `
 query Repository ($login: String!, $repo: String!) {
 	repository(owner: $login, name: $repo) {
 		databaseId
+		id
 		name
 		nameWithOwner
 		description
@@ -5134,6 +6604,7 @@ query Repository ($login: String!, $repo: String!) {
 		stargazerCount
 		forkCount
 		isArchived
+		isPrivate
 		watchers {
 			totalCount
 		}
@@ -5145,6 +6616,9 @@ query Repository ($login: String!, $repo: String!) {
 					color
 				}
 			}
+		}
+		releases {
+			totalCount
 		}
 		deployments {
 			totalCount
@@ -5211,6 +6685,111 @@ func Repository(
 	return data_, err_
 }
 
+// The query executed by RepositoryStargazers.
+const RepositoryStargazers_Operation = `
+query RepositoryStargazers ($owner: String!, $name: String!, $after: String) {
+	repository(owner: $owner, name: $name) {
+		stargazers(first: 100, after: $after, orderBy: {field:STARRED_AT,direction:DESC}) {
+			... StargazersPage
+		}
+	}
+}
+fragment StargazersPage on StargazerConnection {
+	totalCount
+	pageInfo {
+		hasNextPage
+		endCursor
+	}
+	edges {
+		starredAt
+		node {
+			login
+			location
+		}
+	}
+}
+`
+
+func RepositoryStargazers(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	owner string,
+	name string,
+	after *string,
+) (data_ *RepositoryStargazersResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "RepositoryStargazers",
+		Query:  RepositoryStargazers_Operation,
+		Variables: &__RepositoryStargazersInput{
+			Owner: owner,
+			Name:  name,
+			After: after,
+		},
+	}
+
+	data_ = &RepositoryStargazersResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by RepositoryWatchers.
+const RepositoryWatchers_Operation = `
+query RepositoryWatchers ($owner: String!, $name: String!, $first: Int!, $after: String) {
+	repository(owner: $owner, name: $name) {
+		watchers(first: $first, after: $after) {
+			totalCount
+			pageInfo {
+				hasNextPage
+				endCursor
+			}
+			nodes {
+				login
+			}
+		}
+	}
+}
+`
+
+// Query: one page of the logins watching a repository, for the deferred
+// fixup that counts each watcher once across the account's repositories.
+func RepositoryWatchers(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	owner string,
+	name string,
+	first int,
+	after *string,
+) (data_ *RepositoryWatchersResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "RepositoryWatchers",
+		Query:  RepositoryWatchers_Operation,
+		Variables: &__RepositoryWatchersInput{
+			Owner: owner,
+			Name:  name,
+			First: first,
+			After: after,
+		},
+	}
+
+	data_ = &RepositoryWatchersResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
 // The query executed by User.
 const User_Operation = `
 query User ($login: String!) {
@@ -5218,6 +6797,7 @@ query User ($login: String!) {
 		databaseId
 		id
 		login
+		ownsToken: isViewer
 		name
 		location
 		createdAt
@@ -5324,6 +6904,63 @@ func UserCommitContributions(
 	}
 
 	data_ = &UserCommitContributionsResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by UserContributedRepositories.
+const UserContributedRepositories_Operation = `
+query UserContributedRepositories ($login: String!, $first: Int!) {
+	user(login: $login) {
+		repositoriesContributedTo(first: $first, includeUserRepositories: false, contributionTypes: [COMMIT], orderBy: {field:UPDATED_AT,direction:DESC}) {
+			nodes {
+				fullDatabaseId
+				nameWithOwner
+				url
+				isPrivate
+				languages(first: 8) {
+					edges {
+						size
+						node {
+							name
+							color
+						}
+					}
+				}
+			}
+		}
+	}
+}
+`
+
+// UserContributedRepositories lists the repositories on other accounts
+// that the user committed to, most recently updated first, as upstream's
+// base plugin fetches repositoriesContributedTo
+// (includeUserRepositories: false, contributionTypes: COMMIT) for the
+// languages plugin's indepth analysis.
+func UserContributedRepositories(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	login string,
+	first int,
+) (data_ *UserContributedRepositoriesResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "UserContributedRepositories",
+		Query:  UserContributedRepositories_Operation,
+		Variables: &__UserContributedRepositoriesInput{
+			Login: login,
+			First: first,
+		},
+	}
+
+	data_ = &UserContributedRepositoriesResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(
@@ -5481,18 +7118,26 @@ func UserContributionPullRequests(
 
 // The query executed by UserFollowers.
 const UserFollowers_Operation = `
-query UserFollowers ($login: String!, $first: Int!, $size: Int!) {
+query UserFollowers ($login: String!, $first: Int!, $size: Int!, $followers: Boolean!, $followersAfter: String, $following: Boolean!, $followingAfter: String) {
 	user(login: $login) {
-		followers(first: $first) {
+		followers(first: $first, after: $followersAfter) @include(if: $followers) {
 			totalCount
+			pageInfo {
+				hasNextPage
+				endCursor
+			}
 			nodes {
 				login
 				name
 				avatarUrl(size: $size)
 			}
 		}
-		following(first: $first) {
+		following(first: $first, after: $followingAfter) @include(if: $following) {
 			totalCount
+			pageInfo {
+				hasNextPage
+				endCursor
+			}
 			nodes {
 				login
 				name
@@ -5509,14 +7154,22 @@ func UserFollowers(
 	login string,
 	first int,
 	size int,
+	followers bool,
+	followersAfter *string,
+	following bool,
+	followingAfter *string,
 ) (data_ *UserFollowersResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "UserFollowers",
 		Query:  UserFollowers_Operation,
 		Variables: &__UserFollowersInput{
-			Login: login,
-			First: first,
-			Size:  size,
+			Login:          login,
+			First:          first,
+			Size:           size,
+			Followers:      followers,
+			FollowersAfter: followersAfter,
+			Following:      following,
+			FollowingAfter: followingAfter,
 		},
 	}
 
@@ -5582,6 +7235,63 @@ func UserIsocalendar(
 	return data_, err_
 }
 
+// The query executed by UserListItems.
+const UserListItems_Operation = `
+query UserListItems ($id: ID!, $first: Int!, $after: String) {
+	node(id: $id) {
+		__typename
+		... on UserList {
+			items(first: $first, after: $after) {
+				pageInfo {
+					hasNextPage
+					endCursor
+				}
+				nodes {
+					__typename
+					... on Repository {
+						nameWithOwner
+						isPrivate
+						primaryLanguage {
+							name
+							color
+						}
+					}
+				}
+			}
+		}
+	}
+}
+`
+
+func UserListItems(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	id string,
+	first int,
+	after *string,
+) (data_ *UserListItemsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "UserListItems",
+		Query:  UserListItems_Operation,
+		Variables: &__UserListItemsInput{
+			Id:    id,
+			First: first,
+			After: after,
+		},
+	}
+
+	data_ = &UserListItemsResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
 // The query executed by UserLists.
 const UserLists_Operation = `
 query UserLists ($login: String!, $listsFirst: Int!, $itemsFirst: Int!) {
@@ -5589,11 +7299,16 @@ query UserLists ($login: String!, $listsFirst: Int!, $itemsFirst: Int!) {
 		lists(first: $listsFirst) {
 			totalCount
 			nodes {
+				id
 				name
 				description
 				isPrivate
 				items(first: $itemsFirst) {
 					totalCount
+					pageInfo {
+						hasNextPage
+						endCursor
+					}
 					nodes {
 						__typename
 						... on Repository {
@@ -5601,6 +7316,10 @@ query UserLists ($login: String!, $listsFirst: Int!, $itemsFirst: Int!) {
 							description
 							isPrivate
 							stargazerCount
+							primaryLanguage {
+								name
+								color
+							}
 						}
 					}
 				}
@@ -5727,11 +7446,77 @@ func UserNotable(
 	return data_, err_
 }
 
+// The query executed by UserPinnedItems.
+const UserPinnedItems_Operation = `
+query UserPinnedItems ($login: String!, $first: Int!) {
+	user(login: $login) {
+		pinnedItems(first: $first, types: [REPOSITORY]) {
+			nodes {
+				__typename
+				... PinnedRepository
+			}
+		}
+	}
+}
+fragment PinnedRepository on Repository {
+	nameWithOwner
+	description
+	url
+	isPrivate
+	isFork
+	createdAt
+	stargazerCount
+	forkCount
+	issues(states: OPEN) {
+		totalCount
+	}
+	pullRequests(states: OPEN) {
+		totalCount
+	}
+	licenseInfo {
+		name
+		spdxId
+		nickname
+	}
+	primaryLanguage {
+		name
+		color
+	}
+}
+`
+
+func UserPinnedItems(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	login string,
+	first int,
+) (data_ *UserPinnedItemsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "UserPinnedItems",
+		Query:  UserPinnedItems_Operation,
+		Variables: &__UserPinnedItemsInput{
+			Login: login,
+			First: first,
+		},
+	}
+
+	data_ = &UserPinnedItemsResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
 // The query executed by UserReactions.
 const UserReactions_Operation = `
-query UserReactions ($login: String!, $issuesFirst: Int!, $commentsFirst: Int!) {
+query UserReactions ($login: String!, $issuesFirst: Int!, $commentsFirst: Int!, $withIssues: Boolean!, $withComments: Boolean!) {
 	user(login: $login) {
-		issues(first: $issuesFirst) {
+		issues(first: $issuesFirst) @include(if: $withIssues) {
 			totalCount
 			nodes {
 				reactions(last: 100) {
@@ -5745,7 +7530,7 @@ query UserReactions ($login: String!, $issuesFirst: Int!, $commentsFirst: Int!) 
 				}
 			}
 		}
-		issueComments(first: $commentsFirst) {
+		issueComments(first: $commentsFirst) @include(if: $withComments) {
 			totalCount
 			nodes {
 				reactions(last: 100) {
@@ -5769,6 +7554,8 @@ func UserReactions(
 	login string,
 	issuesFirst int,
 	commentsFirst int,
+	withIssues bool,
+	withComments bool,
 ) (data_ *UserReactionsResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "UserReactions",
@@ -5777,6 +7564,8 @@ func UserReactions(
 			Login:         login,
 			IssuesFirst:   issuesFirst,
 			CommentsFirst: commentsFirst,
+			WithIssues:    withIssues,
+			WithComments:  withComments,
 		},
 	}
 
@@ -5794,7 +7583,7 @@ func UserReactions(
 
 // The query executed by UserRepositories.
 const UserRepositories_Operation = `
-query UserRepositories ($login: String!, $first: Int!, $after: String) {
+query UserRepositories ($login: String!, $first: Int!, $after: String, $tokenOwner: Boolean!) {
 	user(login: $login) {
 		repositories(first: $first, after: $after, ownerAffiliations: [OWNER], orderBy: {field:UPDATED_AT,direction:DESC}) {
 			totalCount
@@ -5803,7 +7592,7 @@ query UserRepositories ($login: String!, $first: Int!, $after: String) {
 				endCursor
 			}
 			nodes {
-				databaseId
+				fullDatabaseId
 				id
 				name
 				nameWithOwner
@@ -5816,6 +7605,8 @@ query UserRepositories ($login: String!, $first: Int!, $after: String) {
 				updatedAt
 				stargazerCount
 				forkCount
+				viewerSubscription @include(if: $tokenOwner)
+				viewerHasStarred @include(if: $tokenOwner)
 				issues {
 					totalCount
 				}
@@ -5868,14 +7659,16 @@ func UserRepositories(
 	login string,
 	first int,
 	after *string,
+	tokenOwner bool,
 ) (data_ *UserRepositoriesResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "UserRepositories",
 		Query:  UserRepositories_Operation,
 		Variables: &__UserRepositoriesInput{
-			Login: login,
-			First: first,
-			After: after,
+			Login:      login,
+			First:      first,
+			After:      after,
+			TokenOwner: tokenOwner,
 		},
 	}
 
@@ -5931,6 +7724,53 @@ func UserRepositoriesContributedTo(
 	return data_, err_
 }
 
+// The query executed by UserStarredNames.
+const UserStarredNames_Operation = `
+query UserStarredNames ($login: String!, $after: String) {
+	user(login: $login) {
+		starredRepositories(first: 100, after: $after) {
+			pageInfo {
+				hasNextPage
+				endCursor
+			}
+			nodes {
+				nameWithOwner
+			}
+		}
+	}
+}
+`
+
+// Query: one page of the names of the repositories a user starred. A
+// deferred fixup counts those the user owns to leave the owner out of
+// the stargazer total when the token belongs to someone else.
+func UserStarredNames(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	login string,
+	after *string,
+) (data_ *UserStarredNamesResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "UserStarredNames",
+		Query:  UserStarredNames_Operation,
+		Variables: &__UserStarredNamesInput{
+			Login: login,
+			After: after,
+		},
+	}
+
+	data_ = &UserStarredNamesResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
 // The query executed by UserStarredRepositories.
 const UserStarredRepositories_Operation = `
 query UserStarredRepositories ($login: String!, $first: Int!) {
@@ -5943,6 +7783,7 @@ query UserStarredRepositories ($login: String!, $first: Int!) {
 					nameWithOwner
 					description
 					url
+					isPrivate
 					isFork
 					stargazerCount
 					forkCount
@@ -5994,59 +7835,42 @@ func UserStarredRepositories(
 	return data_, err_
 }
 
-// The query executed by ViewerPinnedItems.
-const ViewerPinnedItems_Operation = `
-query ViewerPinnedItems ($first: Int!) {
-	viewer {
-		pinnedItems(first: $first, types: [REPOSITORY]) {
-			totalCount
+// The query executed by UserWatching.
+const UserWatching_Operation = `
+query UserWatching ($login: String!, $after: String) {
+	user(login: $login) {
+		watching(first: 100, after: $after) {
+			pageInfo {
+				hasNextPage
+				endCursor
+			}
 			nodes {
-				__typename
-				... on Repository {
-					nameWithOwner
-					description
-					url
-					isPrivate
-					isFork
-					createdAt
-					stargazerCount
-					forkCount
-					issues(states: OPEN) {
-						totalCount
-					}
-					pullRequests(states: OPEN) {
-						totalCount
-					}
-					licenseInfo {
-						name
-						spdxId
-						nickname
-					}
-					primaryLanguage {
-						name
-						color
-					}
-				}
+				nameWithOwner
 			}
 		}
 	}
 }
 `
 
-func ViewerPinnedItems(
+// Query: one page of the repositories a user watches. The repository
+// paging counts those the user owns to leave the owner out of the
+// watcher total when the token belongs to someone else.
+func UserWatching(
 	ctx_ context.Context,
 	client_ graphql.Client,
-	first int,
-) (data_ *ViewerPinnedItemsResponse, err_ error) {
+	login string,
+	after *string,
+) (data_ *UserWatchingResponse, err_ error) {
 	req_ := &graphql.Request{
-		OpName: "ViewerPinnedItems",
-		Query:  ViewerPinnedItems_Operation,
-		Variables: &__ViewerPinnedItemsInput{
-			First: first,
+		OpName: "UserWatching",
+		Query:  UserWatching_Operation,
+		Variables: &__UserWatchingInput{
+			Login: login,
+			After: after,
 		},
 	}
 
-	data_ = &ViewerPinnedItemsResponse{}
+	data_ = &UserWatchingResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(

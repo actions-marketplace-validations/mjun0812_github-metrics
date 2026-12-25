@@ -1,6 +1,6 @@
 <!--header-->
 <table>
-  <tr><td colspan="2"><a href="/README.md#-plugins">← Back to plugins index</a></td></tr>
+  <tr><td colspan="2"><a href="/README.md#plugins">← Back to plugins index</a></td></tr>
   <tr><th colspan="2"><h3>🧱 Core</h3></th></tr>
   <tr><td colspan="2" align="center"><p>Global configuration and options</p>
 </td></tr>
@@ -22,17 +22,20 @@
 </table>
 <!--/header-->
 
+<!-- GitHub keeps the U+FE0F of "➡️" in the anchor, which rumdl drops. -->
+<!-- rumdl-disable-next-line MD051 -->
 [➡️ Jump to all available options](#%EF%B8%8F-available-options)
 
 ## 🌐 Configure used timezone
 
-By default, dates use Greenwich meridian (GMT/UTC).
+By default, a user's dates use the UTC offset their GitHub profile shows beside their local time, with no daylight-saving changes. Organizations, repositories, profiles that show no timezone, runs against GitHub Enterprise Server, and runs where the profile page cannot be fetched use UTC.
 
-Configure `config_timezone` (see [supported timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)) to avoid time offsets.
+Configure `config_timezone` (see [supported timezones](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), or a fixed offset such as `UTC+05:30`) to choose the timezone yourself, with daylight-saving changes for a named zone. Set it to `UTC` to keep dates in UTC.
 
-*Example: configuring timezone*
+*Example:* configuring timezone
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_timezone: Europe/Paris
 ```
@@ -41,9 +44,10 @@ Configure `config_timezone` (see [supported timezone](https://en.wikipedia.org/w
 
 Content can be manually ordered using `config_order` option.
 
-*Example: display base.header, isocalendar, languages and stars in this specific order*
+*Example:* display base.header, isocalendar, languages and stars in this specific order
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     base: header
     plugin_isocalendar: yes
@@ -54,34 +58,37 @@ Content can be manually ordered using `config_order` option.
 
 > 💡 Omitted sections will be appended at the end using default order
 
-> ℹ️ The handles to use for each plugin and sections is based on the [`partials/_.json`](/source/templates/classic/partials/_.json) of the template.
+> ℹ️ The handles to use for each plugin and sections is based on the [`partials/_.json`](/assets/templates/classic/partials/_.json) of the template.
 > It may not necessarily be the plugin id (e.g. `base.header`, `base.activity+community`, `base.repositories`, etc.).
 
 ## 🔕 Skipping repositories in plugins
 
-Some plugins support a `plugin_*_skipped` option which is used to skipped repositories from result. It inherits the global option [`repositories_skipped`](/source/plugins/base/README.md#repositories_skipped) which makes it easier to ignore repositories from all plugins at once.
+Some plugins support a `plugin_*_skipped` option which is used to skipped repositories from result. It inherits the global option [`repositories_skipped`](/docs/plugins/core.md#repositories_skipped) which makes it easier to ignore repositories from all plugins at once.
 
 These options support two different syntaxes:
 
 ### Basic pattern matching
 
 Skip repositories by:
+
 - using their full handle (e.g. `user/repo`)
 - using only their name (e.g. `repo`)
   - *in this case, the owner may be implicitly set to current `user` option*
 
-*Example: skipping repositories with basic pattern matching*
+*Example:* skipping repositories with basic pattern matching
+
 ```yml
 repositories_skipped: my-repo, user/my-repo
 ```
 
-> 💡 Either comma or newlines can be used to separate basic patterns
+> 💡 Separate basic patterns with commas, or give them as a YAML list
 
 ### Advanced pattern matching
 
 To enable advanced pattern matching to skip repositories, include `@use.patterns` at the beginning of the option value.
 
 Skip repositories by writing file-glob patterns, with any of the supported operation:
+
 - `#` to write comments
 - `-` to exclude repositories
   - *the `-` is implicit and may be omitted from excluding patterns*
@@ -89,7 +96,8 @@ Skip repositories by writing file-glob patterns, with any of the supported opera
 
 > ℹ️ *metrics* use [isaacs/minimatch](https://github.com/isaacs/minimatch) as its file-glob matcher
 
-*Example: skipping repositories with basic advanced matching*
+*Example:* skipping repositories with basic advanced matching
+
 ```yml
 repositories_skipped: |
   @use.patterns
@@ -111,43 +119,14 @@ repositories_skipped: |
 
 > ⚠️ As patterns may contain commas, be sure to use newlines rather than commas as separator to ensure patterns are correctly parsed
 
-## 🪛 Using presets
-
-It is possible to reuse the same configuration across different repositories and workflows using configuration presets.
-A preset override the default values of inputs, and multiple presets can be provided at once through URLs or file paths.
-
-Options resolution is done in the following order:
-- default values
-- presets, from first to last
-- user values
-
-*Example: using a configuration preset from an url*
-```yaml
-- uses: lowlighter/metrics@latest
-  with:
-    config_presets: https://raw.githubusercontent.com/lowlighter/metrics/presets/lunar-red/preset.yaml
-```
-
-Some presets are hosted on this repository on the [`@presets`](https://github.com/lowlighter/metrics/tree/presets) branch and can be used directly by using their identifier prefixed by an arobase (`@`).
-
-*Example: using a pre-defined configuration preset*
-```yaml
-- uses: lowlighter/metrics@latest
-  with:
-    config_presets: "@lunar-red"
-```
-
-> ⚠️ `🔐 Tokens` and options marked with `⏯️ Cannot be preset`, as they suggest, cannot be preset and thus requires to be explicitly defined to be set.
-
-> ℹ️ Presets configurations use [schemas](https://github.com/lowlighter/metrics/tree/presets/%40schema) to ensure compatibility between format changes
-
 ## 🎨 Custom CSS styling
 
 Additional CSS can be injected using `extras_css` option.
 
-*Example: changing the color of `h2`*
+*Example:* changing the color of `h2`
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     base: header
     extras_css: |
@@ -158,7 +137,7 @@ Additional CSS can be injected using `extras_css` option.
 
 > 💡 *metrics* does not use `!important` keyword, so use it when having trouble when styling is not applied
 
-> 💡 If you make an heavy use of this option, creating a [community templates](/source/templates/community/README.md) may be a better alternative
+> 💡 If you make an heavy use of this option, creating a [community templates](https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md) may be a better alternative
 
 > ⚠️ CSS styles may slightly change between releases, backward compatibility is not guaranteed!
 
@@ -166,9 +145,10 @@ Additional CSS can be injected using `extras_css` option.
 
 Additional JavaScript can be injected using `extras_js` option.
 
-*Example: removing all `h2`*
+*Example:* removing all `h2`
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     base: header
     extras_js: |
@@ -178,7 +158,7 @@ Additional JavaScript can be injected using `extras_js` option.
 > ℹ️ JavaScript is executed in puppeteer context during the rendering phase, **not** in *metrics* context.
 > It will be possible to access `document` and all other features accessible like if the SVG was opened in a browser page
 
-> 💡 If you make an heavy use of this option, creating a [community templates](/source/templates/community/README.md) may be a better alternative
+> 💡 If you make an heavy use of this option, creating a [community templates](https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md) may be a better alternative
 
 > ⚠️ HTML elements may slightly change between releases, backward compatibility is not guaranteed!
 
@@ -191,35 +171,40 @@ It may not look like it, but computing the height of a SVG is not trivial. *metr
 Tweak `config_padding` option to manually adjust padding and solve this issue.
 
 This settings supports the following format:
+
 - 1 value for both width and height
 - 2 values for width first and height second, separated by a comma (`,`)
 
 > 💡 Both negative and positive values are allowed
 
 Each value need to respect the following format:
+
 - {number}
 - {number} + {number}%
 - {number}%
 
 > 💡 Percentage based values are relative to the height computed by puppeteer
 
-*Example: add 10px padding for both width and height*
+*Example:* add 10px padding for both width and height
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_padding: 10
 ```
 
-*Example: add 10px padding to height and increase it by 8%*
+*Example:* add 10px padding to height and increase it by 8%
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_padding: 0, 10 + 8%
 ```
 
-*Example: remove 10% from height*
+*Example:* remove 10% from height
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_padding: 0, -10%
 ```
@@ -228,13 +213,14 @@ Each value need to respect the following format:
 
 Some templates may support different output display size.
 
-A `regular` display size will render a medium-sized image suitable for both desktop and mobile displays, while a `large` one will be more suitable only for desktop and some plugins (like [`📌 topics`](/source/plugins/topics/README.md) or [`🏅 contributors`](/source/plugins/contributors/README.md))
+A `regular` display size will render a medium-sized image suitable for both desktop and mobile displays, while a `large` one will be more suitable only for desktop and some plugins (like [`📌 topics`](/docs/plugins/topics.md) or [`🏅 contributors`](/docs/plugins/contributors.md))
 
 The `columns` display will render a full-width image with automatic resizing: two columns for desktop and a single one column for mobiles.
 
-*Example: output a PNG image*
+*Example:* output a PNG image
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_display: large
 ```
@@ -243,44 +229,22 @@ The `columns` display will render a full-width image with automatic resizing: tw
 
 Use `config_output` to change output format.
 
-*Example: output a PNG image*
+*Example:* output a PNG image
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_output: png
 ```
 
 A JSON output can be used to retrieved collected data and use it elsewhere.
 
-*Example: output a JSON data dump*
+*Example:* output a JSON data dump
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     config_output: json
-```
-
-When using a PDF output, it is advised to set `config_base64: yes` to encode embed images in base64 in order to make self-contained documents.
-
-*Example: output a self-contained PDF document*
-```yaml
-- uses: lowlighter/metrics@latest
-  with:
-    markdown: TEMPLATE.md
-    config_output: markdown-pdf
-    config_base64: yes
-```
-
-## ✨ Render `Metrics insights` statically
-
-It is possible to generate a self-contained HTML file containing `✨ Metrics insights` output by using `config_output: insights`.
-
-> 💡 Note that like `✨ Metrics insights` content is not configurable, thus any other plugin option will actually be ignored
-
-*Example: output `✨ Metrics insights` report*
-```yaml
-- uses: lowlighter/metrics@latest
-  with:
-    config_output: insights
 ```
 
 ## 🧶 Configuring output action
@@ -288,8 +252,8 @@ It is possible to generate a self-contained HTML file containing `✨ Metrics in
 Before configuring output action, ensure that workflows permissions are properly set.
 These can be changed either through repository settings in Actions tab:
 
-![Setting workflows permissions](/.github/readme/imgs/setup_workflow_permissions.light.png#gh-light-mode-only)
-![Setting workflows permissions](/.github/readme/imgs/setup_workflow_permissions.dark.png#gh-dark-mode-only)
+![Setting workflows permissions](https://github.com/lowlighter/metrics/raw/master/.github/readme/imgs/setup_workflow_permissions.light.png#gh-light-mode-only)
+![Setting workflows permissions](https://github.com/lowlighter/metrics/raw/master/.github/readme/imgs/setup_workflow_permissions.dark.png#gh-dark-mode-only)
 
 Or more granulary [at job or workflow level](https://docs.github.com/en/actions/security-guides/automatic-token-authentication#permissions-for-the-github_token).
 
@@ -300,13 +264,14 @@ A custom commit message can be used through `committer_message`.
 
 > 💡 *metrics* will automatically ignore push events with a commit message containing `[Skip GitHub Action]` or `Auto-generated metrics for run #` to avoid infinite loops. Note that by default, GitHub already ignore events pushed by `${{ github.token }}` or containing `[skip ci]` in commit message
 
-*Example: push output to metrics-renders branch rather than the default branch*
+*Example:* push output to metrics-renders branch rather than the default branch
+
 ```yaml
 metrics:
   permissions:
     contents: write
   steps:
-    - uses: lowlighter/metrics@latest
+    - uses: mjun0812/github-metrics@v6
       with:
         output_action: commit
         committer_branch: metrics-renders
@@ -321,19 +286,20 @@ The last step should use either `pull-request-merge`, `pull-request-squash` or `
 
 > 💡 When using `pull-request` output action, do not forget to change `filename` too or previous output will be overwritten!
 
-*Example: push two outputs using a merge pull request*
+*Example:* push two outputs using a merge pull request
+
 ```yaml
 metrics:
   permissions:
     contents: write
     pull-requests: write
   steps:
-    - uses: lowlighter/metrics@latest
+    - uses: mjun0812/github-metrics@v6
       with:
         filename: my-metrics-0.svg
         output_action: pull-request
 
-    - uses: lowlighter/metrics@latest
+    - uses: mjun0812/github-metrics@v6
       with:
         filename: my-metrics-1.svg
         output_action: pull-request-merge
@@ -346,11 +312,12 @@ It is required to provide a gist id to `committer_gist` option to make it work.
 
 > 💡 This feature will use `token` instead of `committer_token` to push changes, so `gists` scope must be granted to the original `token` first
 
-*Example: push output to a gist*
+*Example:* push output to a gist
+
 ```yaml
 metrics:
   steps:
-    - uses: lowlighter/metrics@latest
+    - uses: mjun0812/github-metrics@v6
       with:
         output_action: gist
         committer_gist: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
@@ -359,31 +326,28 @@ metrics:
 ### Manual handling
 
 Use `output_action: none` to perform custom processing with outputs.
-They will be available under `/metrics_renders/{filename}` in the runner.
+They are written in the workspace: at `filename` with `combined: yes`, otherwise as `{output_dir}/{plugin}.svg`.
 
-*Example: generate outputs and manually push them*
+*Example:* generate outputs and manually push them
+
 ```yaml
 metrics:
   permissions:
     contents: write
   steps:
     - name: Checkout repository
-      uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
+      uses: actions/checkout@v7
 
-    - uses: lowlighter/metrics@latest
+    - uses: mjun0812/github-metrics@v6
       with:
+        token: ${{ secrets.METRICS_TOKEN }}
+        combined: yes
         output_action: none
 
-    - uses: lowlighter/metrics@latest
-      run: |
-        set +e
-        git checkout metrics-renders
+    - run: |
         git config user.name github-actions[bot]
         git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-        sudo mv /metrics_renders/* ./
-        git add --all
+        git add github-metrics.svg
         git commit -m "chore: push metrics"
         git push
 ```
@@ -393,9 +357,10 @@ metrics:
 Rendering is subject to external factors and can fail occasionally.
 Use `retries` and `retries_delay` options to automatically retry rendering.
 
-*Example: retry render up to 3 times (wait 5 minutes between each fail)*
+*Example:* retry render up to 3 times (wait 5 minutes between each fail)
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     retries: 3
     retries_delay: 300
@@ -406,9 +371,10 @@ Use `retries_output_action` and `retries_delay_output_action` options to automat
 
 > 💡 As output action is a separate step from rendering, render step won't be called again
 
-*Example: retry output action up to 5 times (wait 2 minutes between each fail)*
+*Example:* retry output action up to 5 times (wait 2 minutes between each fail)
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     retries_output_action: 5
     retries_delay_output_action: 120
@@ -420,16 +386,18 @@ To reduce filesize and decrease loading time, *metrics* offers several optimizat
 
 > 💡 This option is enabled by default!
 
-*Example: optimize CSS and XML*
+*Example:* optimize CSS and XML
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     optimize: css, xml
 ```
 
-*Example: optimize SVG (experimental)*
+*Example:* optimize SVG (experimental)
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     optimize: svg
     experimental_features: --optimize-svg
@@ -443,9 +411,10 @@ When using `lowlighter/metrics` official releases as a GitHub Action, a prebuilt
 
 On forks, this feature is disable to take into account any changes you made on it.
 
-*Example: using prebuilt docker image*
+*Example:* using prebuilt docker image
+
 ```yaml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     use_prebuilt_image: yes
 ```
@@ -474,7 +443,7 @@ When doing so, any settings which defaults on user fetched values will not be te
   <tr>
     <td nowrap="nowrap"><h4><code>user</code></h4></td>
     <td rowspan="2"><p>GitHub username</p>
-<p>Defaults to <a href="/source/plugins/core/README.md#token"><code>token</code></a> owner username.</p>
+<p>Defaults to <a href="/docs/plugins/core.md#token"><code>token</code></a> owner username.</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -485,7 +454,7 @@ When doing so, any settings which defaults on user fetched values will not be te
   <tr>
     <td nowrap="nowrap"><h4><code>repo</code></h4></td>
     <td rowspan="2"><p>GitHub repository</p>
-<p>This option is only revelant for repositories templates</p>
+<p>This option is only relevant for repositories templates</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -498,7 +467,7 @@ When doing so, any settings which defaults on user fetched values will not be te
     <td rowspan="2"><p>GitHub Token used to commit metrics</p>
 <p>Leave this to <code>${{ github.token }}</code> or <code>${{ secrets.GITHUB_TOKEN }}</code>, which is a special auto-generated token restricted to current repository scope.</p>
 <blockquote>
-<p>💡 When using <a href="/source/plugins/core/README.md#output_action"><code>output_action: gist</code></a>, it will use <a href="/source/plugins/core/README.md#token"><code>token</code></a> instead, since gists are outside of scope</p>
+<p>💡 When using <a href="/docs/plugins/core.md#output_action"><code>output_action: gist</code></a>, it will use <a href="/docs/plugins/core.md#token"><code>token</code></a> instead, since gists are outside of scope</p>
 </blockquote>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -532,7 +501,7 @@ When doing so, any settings which defaults on user fetched values will not be te
   <tr>
     <td nowrap="nowrap"><h4><code>committer_gist</code></h4></td>
     <td rowspan="2"><p>Gist id</p>
-<p>Specify an existing gist id (can be retrieved from its URL) when using <a href="/source/plugins/core/README.md#output_action"><code>output_action: gist</code></a>.</p>
+<p>Specify an existing gist id (can be retrieved from its URL) when using <a href="/docs/plugins/core.md#output_action"><code>output_action: gist</code></a>.</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -543,7 +512,7 @@ When doing so, any settings which defaults on user fetched values will not be te
   <tr>
     <td nowrap="nowrap"><h4><code>filename</code></h4></td>
     <td rowspan="2"><p>Output path</p>
-<p>When using an asterisk (<code>*</code>), correct extension will automatically be applied according to <a href="/source/plugins/core/README.md#config_output"><code>config_output</code></a> value</p>
+<p>When using an asterisk (<code>*</code>), correct extension will automatically be applied according to <a href="/docs/plugins/core.md#config_output"><code>config_output</code></a> value</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -576,7 +545,7 @@ When doing so, any settings which defaults on user fetched values will not be te
     <td nowrap="nowrap"><h4><code>output_action</code></h4></td>
     <td rowspan="2"><p>Output action</p>
 <ul>
-<li><code>none</code>: just create file in <code>/metrics_renders</code> directory of action runner</li>
+<li><code>none</code>: just write the output file in the workspace, at <a href="/docs/plugins/core.md#filename"><code>filename</code></a>, or under <a href="/docs/plugins/core.md#output_dir"><code>output_dir</code></a> when rendering one file per plugin</li>
 <li><code>commit</code>: push output to <code>committer_branch</code></li>
 <li><code>pull-request</code>: push output to a new branch and open a pull request to <code>committer_branch</code></li>
 <li><code>pull-request-merge</code>: same as <code>pull-request</code> and additionally merge pull request</li>
@@ -588,7 +557,7 @@ When doing so, any settings which defaults on user fetched values will not be te
 <p>💡 When using <code>pull-request</code>, you will need to set the last job with a <code>pull-request-*</code> action instead, else it won&#39;t be merged</p>
 </blockquote>
 <blockquote>
-<p>⚠️ As GitHub gists API does not support binary files upload, <code>gist</code> does not support <a href="/source/plugins/core/README.md#config_output"><code>config_output</code></a> set to either <code>png</code>, <code>jpeg</code> or <code>markdown-pdf</code></p>
+<p>⚠️ As GitHub gists API does not support binary files upload, <code>gist</code> does not support <a href="/docs/plugins/core.md#config_output"><code>config_output</code></a> set to either <code>png</code>, <code>jpeg</code> or <code>markdown-pdf</code></p>
 </blockquote>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -606,7 +575,7 @@ When doing so, any settings which defaults on user fetched values will not be te
 <li><code>data-changed</code>: skip changes if no data changed (e.g. like when only metadata changed)</li>
 </ul>
 <blockquote>
-<p>ℹ️ This option is only revelant when <a href="/source/plugins/core/README.md#config_output"><code>config_output: svg</code></a> is set</p>
+<p>ℹ️ This option is only relevant when <a href="/docs/plugins/core.md#config_output"><code>config_output: svg</code></a> is set</p>
 </blockquote>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -622,7 +591,7 @@ When doing so, any settings which defaults on user fetched values will not be te
 <ul>
 <li><code>css</code>: purge and minify CSS styles</li>
 <li><code>xml</code>: pretty-print XML (useful to reduce diff)</li>
-<li><code>svg</code>: optimization with SVGO (experimental, requires <a href="/source/plugins/core/README.md#experimental_features"><code>experimental_features: --optimize-svg</code></a>)</li>
+<li><code>svg</code>: optimization with SVGO (experimental, requires <a href="/docs/plugins/core.md#experimental_features"><code>experimental_features: --optimize-svg</code></a>)</li>
 </ul>
 <p>Templates may not always honour all provided options</p>
 <img width="900" height="1" alt=""></td>
@@ -637,7 +606,7 @@ When doing so, any settings which defaults on user fetched values will not be te
   <tr>
     <td nowrap="nowrap"><h4><code>setup_community_templates</code></h4></td>
     <td rowspan="2"><p>Community templates to setup</p>
-<p>See <a href="https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md">community templates guide</a> for more informations</p>
+<p>See <a href="https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md">community templates guide</a> for more information</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -744,7 +713,8 @@ Leave empty to use default endpoint.</p>
   <tr>
     <td nowrap="nowrap"><h4><code>config_timezone</code></h4></td>
     <td rowspan="2"><p>Timezone for dates</p>
-<p>See <a href="https://en.wikipedia.org/wiki/List_of_tz_database_time_zones">list of supported timezone</a></p>
+<p>When unset, a user's dates use the UTC offset shown on their GitHub profile, or UTC.</p>
+<p>Takes a name from the <a href="https://en.wikipedia.org/wiki/List_of_tz_database_time_zones">list of supported timezones</a>, or a fixed offset such as <code>UTC+05:30</code></p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -769,7 +739,7 @@ You can override the content order by using this setting.</p>
   <tr>
     <td nowrap="nowrap"><h4><code>config_twemoji</code></h4></td>
     <td rowspan="2"><p>Use twemojis</p>
-<p>Replace emojis by <a href="%5Btwemojis%5D(https://github.com/twitter/twemoji)">twemojis</a> to have a consistent render across all platforms
+<p>Replace emojis by <a href="https://github.com/twitter/twemoji">twemojis</a> to have a consistent render across all platforms
 May increase filesize.</p>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -784,7 +754,7 @@ May increase filesize.</p>
     <td rowspan="2"><p>Use GitHub custom emojis</p>
 <p>GitHub supports additional emojis which are not registered in Unicode standard (:octocat:, :shipit:, :trollface:, ...)
 See full list at <a href="https://api.github.com/emojis">https://api.github.com/emojis</a>.</p>
-<p>This option has no effect when [`token: NOT_NEEDED``](/source/plugins/core/README.md#token) is set.</p>
+<p>This option has no effect when [`token: NOT_NEEDED``](/docs/plugins/core.md#token) is set.</p>
 <p>May increase filesize</p>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -900,21 +870,6 @@ It can result in cropped or oversized outputs.</p>
 <b>allowed values:</b><ul><li>auto</li><li>svg</li><li>png</li><li>jpeg</li><li>json</li><li>markdown</li><li>markdown-pdf</li><li>insights</li></ul></td>
   </tr>
   <tr>
-    <td nowrap="nowrap"><h4><code>config_presets</code></h4></td>
-    <td rowspan="2"><p>Configuration presets</p>
-<img width="900" height="1" alt=""></td>
-  </tr>
-  <tr>
-    <td nowrap="nowrap">⏯️ Cannot be preset<br>
-🌐 Web instances must configure <code>settings.json</code>:
-<ul>
-<li><i>metrics.setup.community.presets</i></li>
-</ul>
-<b>type:</b> <code>array</code>
-<i>(comma-separated)</i>
-<br></td>
-  </tr>
-  <tr>
     <td nowrap="nowrap"><h4><code>retries</code></h4></td>
     <td rowspan="2"><p>Retries in case of failures (for rendering)</p>
 <img width="900" height="1" alt=""></td>
@@ -1002,7 +957,7 @@ Be sure to disable this option when asking for help or submitting bug reports.</
     <td nowrap="nowrap"><h4><code>quota_required_rest</code></h4></td>
     <td rowspan="2"><p>Minimum GitHub REST API requests quota required to run</p>
 <p>Action will cancel itself without any errors if requirements are not met</p>
-<p>This option has no effect when <a href="/source/plugins/core/README.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
+<p>This option has no effect when <a href="/docs/plugins/core.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -1017,7 +972,7 @@ Be sure to disable this option when asking for help or submitting bug reports.</
     <td nowrap="nowrap"><h4><code>quota_required_graphql</code></h4></td>
     <td rowspan="2"><p>Minimum GitHub GraphQL API requests quota required to run</p>
 <p>Action will cancel itself without any errors if requirements are not met</p>
-<p>This option has no effect when <a href="/source/plugins/core/README.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
+<p>This option has no effect when <a href="/docs/plugins/core.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -1032,7 +987,7 @@ Be sure to disable this option when asking for help or submitting bug reports.</
     <td nowrap="nowrap"><h4><code>quota_required_search</code></h4></td>
     <td rowspan="2"><p>Minimum GitHub Search API requests quota required to run</p>
 <p>Action will cancel itself without any errors if requirements are not met</p>
-<p>This option has no effect when <a href="/source/plugins/core/README.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
+<p>This option has no effect when <a href="/docs/plugins/core.md#token"><code>token: NOT_NEEDED</code></a> is set</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -1083,7 +1038,7 @@ This option has no effects on forks (images will always be rebuilt from Dockerfi
   <tr>
     <td nowrap="nowrap"><h4><code>debug</code></h4></td>
     <td rowspan="2"><p>Debug mode</p>
-<p>This setting is automatically enable if a job fail (useful with <a href="/source/plugins/core/README.md#plugins_errors_fatal"><code>plugins_errors_fatal: yes</code></a>)</p>
+<p>This setting is automatically enable if a job fail (useful with <a href="/docs/plugins/core.md#plugins_errors_fatal"><code>plugins_errors_fatal: yes</code></a>)</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -1125,7 +1080,7 @@ This option has no effects on forks (images will always be rebuilt from Dockerfi
 <li><code>--puppeteer-wait-networkidle2</code>: override puppeteer wait events*</li>
 </ul>
 <blockquote>
-<p><em>* 🌐 Web instances needs to have <a href="/source/plugins/core/README.md#debug"><code>debug</code></a> set in <code>settings.json</code> for these flags to be supported.</em></p>
+<p><em>* 🌐 Web instances needs to have <a href="/docs/plugins/core.md#debug"><code>debug</code></a> set in <code>settings.json</code> for these flags to be supported.</em></p>
 </blockquote>
 <blockquote>
 <p>⚠️ No backward compatibility is guaranteed for these features, they are only meant for debugging purposes.</p>
@@ -1156,7 +1111,7 @@ This option has no effects on forks (images will always be rebuilt from Dockerfi
     <td nowrap="nowrap"><h4><code>dryrun</code></h4></td>
     <td rowspan="2"><p>Dry-run</p>
 <blockquote>
-<p>⚠️ Unlike <a href="/source/plugins/core/README.md#output_action"><code>output_action: none</code></a>, output file won&#39;t be available in <code>/metrics_renders</code> directory</p>
+<p>⚠️ Unlike <a href="/docs/plugins/core.md#output_action"><code>output_action: none</code></a>, no output file is written to the workspace</p>
 </blockquote>
 <img width="900" height="1" alt=""></td>
   </tr>

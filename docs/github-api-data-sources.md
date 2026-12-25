@@ -39,6 +39,7 @@ REST is used because no equivalent GraphQL endpoint exists.
 | Endpoint                                                              | Data Retrieved                                                                                                        | Plugins Using It                                    |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
 | `GET /users/{login}/events?per_page=100&page={n}`                     | List of the user's public events (PushEvent, IssueEvent, etc.)                                                        | activity, habits, languages(recent)                 |
+| `GET /orgs/{org}/events?per_page=100&page={n}`                        | List of the organization's public events, used instead of the user feed for organizations                             | activity, habits, languages(recent)                 |
 | `GET /repos/{owner}/{repo}/commits/{sha}`                             | List of changed files for a single commit                                                                             | habits, languages(recent)                           |
 | `GET /repos/{owner}/{repo}/compare/{before}...{head}`                 | List of changed files for a commit range                                                                              | habits, languages(recent)                           |
 | `GET /repos/{owner}/{repo}/stats/contributors`                        | Commit counts and addition/deletion line counts per contributor (202 polling)                                         | contributors                                        |
@@ -47,6 +48,7 @@ REST is used because no equivalent GraphQL endpoint exists.
 | `GET /repos/{owner}/{repo}/subscribers?per_page={n}`                  | List of repository watchers                                                                                           | people(repo)                                        |
 | `GET /users/{login}/starred?per_page=100&sort=created&direction=desc` | List of repositories starred by the user                                                                              | repositories(starred)                               |
 | `GET /repos/{owner}/{repo}/traffic/views`                             | Repository page view and unique visitor counts (requires `repo` scope)                                                | traffic                                             |
+| `GET /repos/{owner}/{repo}/releases?per_page=100&page={n}`            | List of a repository's releases, each with all its assets and their download counts                                   | releases                                            |
 | `GET /repos/{owner}/{repo}/contributors?per_page=1&anon=true`         | Contributor count of the repository (read from the `Link` header `rel="last"` page number; the body is not paginated) | repository mode (contributors, people)              |
 | `GET /repos/{owner}/{repo}/commits?per_page=100&since={30 days ago}`  | Commit count of the last 30 days (page length, capped at 100; 409 / 404 treated as 0)                                 | repository mode (contributors, people)              |
 | `HEAD /` (`X-OAuth-Scopes` header)                                    | Token scope check                                                                                                     | token validation (action), traffic                  |
@@ -73,20 +75,36 @@ GraphQL is used because no equivalent REST endpoint exists.
 | `user.issueComments.reactions.user.login`                  | Reaction authors, for `plugin_reactions_ignored`                           | reactions                       |
 | `viewer.sponsorshipsAsMaintainer(first: limit)`            | List of sponsors (tier, start date)                                        | sponsors                        |
 | `viewer.sponsorshipsAsSponsor(first: limit)`               | List of maintainers the user sponsors (tier, total amount)                 | sponsorships                    |
-| `repositoryOwner.repositories.stargazers(orderBy: STARRED_AT)` | Time series of a repository's stargazers                               | stargazers                      |
+| `nodes(ids).stargazers` / `repository.stargazers`          | Time series of a repository's stargazers                                   | stargazers                      |
 | `user.lists` / `list.items.repository`                     | List of Star Lists plus the repositories in each list — no REST equivalent | starlists                       |
 | `user.starredRepositories(orderBy: STARRED_AT_DESC)`       | List of starred repositories (with language, license, stats)               | stars                           |
-| `viewer.pinnedItems(first: 6, types: [REPOSITORY])`        | List of repositories pinned on the profile                                 | repositories(pinned)            |
+| `user.pinnedItems` / `organization.pinnedItems`            | List of repositories pinned on the profile                                 | repositories(pinned)            |
+
+The stargazers plugin reads the first 100 stargazers of up to ten repositories in one `nodes(ids)` query, and pages with `repository.stargazers` only through the repositories whose chart window, or worldmap, needs older ones. A private repository whose name is hidden is read through REST instead, with `GET /repositories/{id}/stargazers`.
 
 ### 2.3 HTML Scraping
 
 HTML is parsed directly because the GitHub API does not support this data.
 
-| URL                                      | Data Retrieved                                     | Plugin Using It |
-| ---------------------------------------- | -------------------------------------------------- | --------------- |
-| `https://github.com/stars/{user}/topics` | Starred topics (topic name, description, icon URL) | topics          |
+| URL                                      | Data Retrieved                                     | Plugin Using It                     |
+| ---------------------------------------- | -------------------------------------------------- | ----------------------------------- |
+| `https://github.com/stars/{user}/topics` | Starred topics (topic name, description, icon URL) | topics                              |
+| `https://github.com/{user}`              | UTC offset shown beside the profile's local time   | core (default of `config_timezone`) |
 
-Implementation: uses `goquery` to collect anchors matching the `a[href^="/topics/"]` selector.
+Implementation: uses `goquery` to collect anchors matching the `a[href^="/topics/"]` selector, and to read `data-hours-ahead-of-utc` from the `profile-timezone` element of the profile's `itemprop="localTime"` entry.
+
+The profile page is fetched by a deferred fixup, after every plugin has collected its data, only for a user account whose `config_timezone` is empty, and not when `github_api_rest` or `github_api_graphql` names a GitHub Enterprise Server, where the github.com profile of the same login is another account's.
+
+#### The `metrics.run.puppeteer.scrapping` extra
+
+No browser runs: the extra keeps its upstream name, and it does not gate every github.com fetch. Turning it off (`extras.metrics.run.puppeteer.scrapping: false`) skips exactly these plugins:
+
+| Plugin    | What the extra gates                                                      |
+| --------- | ------------------------------------------------------------------------- |
+| topics    | The `https://github.com/stars/{user}/topics` page                         |
+| starlists | The star lists, which it reads with GraphQL (`user.lists`), not from HTML |
+
+It does not gate the profile page fetched for the `config_timezone` default, or any other fetch. Mocked-data runs (`use_mocked_data`) turn it off.
 
 ### 2.4 Local Computation (No API Calls)
 
@@ -114,6 +132,7 @@ The following data can be retrieved via either REST or GraphQL, but the current 
 | List of a repository's stargazers               | GraphQL                | `GET /repos/{owner}/{repo}/stargazers`   | `repository.stargazers`                      |
 | List of a repository's contributors (name only) | REST                   | `GET /repos/{owner}/{repo}/contributors` | `repository.defaultBranchRef.target.history` |
 | List of a repository's watchers                 | REST                   | `GET /repos/{owner}/{repo}/subscribers`  | `repository.watchers`                        |
+| Download counts of release assets               | REST                   | `GET /repos/{owner}/{repo}/releases`     | `repository.releases.releaseAssets`          |
 
 ---
 
@@ -149,6 +168,15 @@ The following data can be retrieved via either REST or GraphQL, but the current 
 - `GET /users/{login}/events` can have a delay of up to **6 hours**
 - The GitHub documentation explicitly states "This API is not built to serve real-time use cases"
 - The activity / habits / languages(recent) plugins may be affected
+- The data provider fetches the feed once per run and shares it between these plugins; GitHub serves at most 300 events (page 4 returns HTTP 422)
+- The changed files of each commit or push are likewise fetched once and shared between habits and languages(recent)
+
+### GraphQL: release asset counts are cut off by resource limits
+
+- `repository.releases.releaseAssets.downloadCount` exceeds GitHub's resource limits on a repository with hundreds of assets per release: the response is HTTP 200 with `RESOURCE_LIMITS_EXCEEDED` errors and part of the counts missing, so a sum of it comes out too low
+- A query over several repositories at once is rejected outright for the number of nodes it could return
+- The releases plugin therefore reads `GET /repos/{owner}/{repo}/releases`, which lists every asset of each release, one request per 100 releases; a repository whose `releases.totalCount` in the GraphQL repository list is 0 gets no request
+- GitHub keeps only the downloads an asset has had so far, with no history, so the plugin cannot chart when downloads happened
 
 ### HTML scraping: the topics class names have changed
 

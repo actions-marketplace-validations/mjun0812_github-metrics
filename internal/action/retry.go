@@ -3,36 +3,21 @@ package action
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
+	"github.com/mjun0812/github-metrics/internal/httpx"
 )
-
-// DefaultRetries is the default `retries` input value when none is
-// supplied (action.yml + CLI both default to this). Spec FR-007.
-const DefaultRetries = 3
-
-// DefaultRetryDelay is the default `retries_delay` input value when
-// none is supplied. action.yml declares the input in seconds with a
-// default of 300 (upstream parity). Spec FR-007.
-const DefaultRetryDelay = 300 * time.Second
-
-// DefaultOutputRetries is the default `retries_output_action` input
-// value when none is supplied. action.yml defaults to 5 (upstream
-// parity). This governs the committer's GitHub API calls, distinct
-// from the rendering `retries`.
-const DefaultOutputRetries = 5
-
-// DefaultOutputRetryDelay is the default `retries_delay_output_action`
-// input value when none is supplied. action.yml declares it in seconds
-// with a default of 120 (upstream parity).
-const DefaultOutputRetryDelay = 120 * time.Second
 
 // RetryPolicy controls retry-on-RetryableError behavior for fn calls
 // (typically engine.Compute or committer API operations).
 type RetryPolicy struct {
 	Retries int           // total attempts = Retries + 1
 	Delay   time.Duration // wait between attempts
+	// Logger receives a Warn record for each failed attempt that is
+	// retried. nil uses slog.Default().
+	Logger *slog.Logger
 }
 
 // Do invokes fn up to (Retries + 1) times. It retries when fn's
@@ -42,6 +27,10 @@ type RetryPolicy struct {
 //
 // errors.As is used (research R-002) so wrapped chains like
 // fmt.Errorf("engine: %w", retryErr) are recognized correctly.
+//
+// A retryable error that is a GitHub rate limit with a known reset time
+// waits until that reset when it is later than Delay, or ends the
+// retries when the reset is more than [httpx.RateLimitBackoffCap] away.
 //
 // Context cancellation aborts the loop; ctx.Err() is returned even
 // when fn's last call had not yet failed.
@@ -68,7 +57,17 @@ func (p RetryPolicy) Do(ctx context.Context, fn func() error) error {
 		}
 
 		if i < attempts-1 {
-			timer := time.NewTimer(p.Delay)
+			delay, ok := retryDelay(err, p.Delay)
+			if !ok {
+				return err
+			}
+			logger := p.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("attempt failed; retrying",
+				"attempt", i+1, "attempts", attempts, "delay", delay, "err", err)
+			timer := time.NewTimer(delay)
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
@@ -78,4 +77,19 @@ func (p RetryPolicy) Do(ctx context.Context, fn func() error) error {
 		}
 	}
 	return lastErr
+}
+
+// retryDelay is the wait before retrying after err: delay, or until the
+// reset of a rate limit err carries when that is later. ok is false
+// when the reset is more than [httpx.RateLimitBackoffCap] away.
+func retryDelay(err error, delay time.Duration) (time.Duration, bool) {
+	var rateLimitErr *httpx.RateLimitedError
+	if !errors.As(err, &rateLimitErr) || rateLimitErr.RetryAt.IsZero() {
+		return delay, true
+	}
+	untilReset := time.Until(rateLimitErr.RetryAt)
+	if untilReset > httpx.RateLimitBackoffCap {
+		return 0, false
+	}
+	return max(delay, untilReset), true
 }

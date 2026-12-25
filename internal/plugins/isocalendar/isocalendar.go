@@ -67,13 +67,10 @@ type Streak struct {
 }
 
 func (p *isocalendarPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin disabled",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Weeks:         []ISOWeek{},
 		}, nil
 	}
@@ -84,10 +81,11 @@ func (p *isocalendarPlugin) Run(ctx context.Context, pc *plugins.PluginContext) 
 			Weeks:         []ISOWeek{},
 		}, nil
 	}
-	if pc.Data.Account == plugins.AccountOrganization {
+	// Calendars are user-only; an organization has no contribution calendar.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "not applicable to organizations",
+			SkippedReason: reason,
 			Weeks:         []ISOWeek{},
 		}, nil
 	}
@@ -116,17 +114,15 @@ func (p *isocalendarPlugin) Run(ctx context.Context, pc *plugins.PluginContext) 
 		// shared calendar was fetched independently earlier in the
 		// pipeline and may have succeeded before the secondary rate
 		// limit kicked in.
-		if pc.Data != nil {
-			if errors.Is(fetchErr, githubapi.ErrEmptyGraphQLResponse) {
-				pc.Data.AppendError(fmt.Errorf("isocalendar: windowed calendar fetch returned empty GraphQL response: %w", fetchErr))
-			} else {
-				pc.Data.AppendError(fmt.Errorf("isocalendar: windowed calendar fetch failed: %w", fetchErr))
-			}
+		if errors.Is(fetchErr, githubapi.ErrEmptyGraphQLResponse) {
+			pc.Data.AppendError(fmt.Errorf("isocalendar: windowed calendar fetch returned empty GraphQL response: %w", fetchErr))
+		} else {
+			pc.Data.AppendError(fmt.Errorf("isocalendar: windowed calendar fetch failed: %w", fetchErr))
 		}
 	}
 	if len(weeks) == 0 {
-		// Degraded path (no GraphQL client / fetch failure): slice the
-		// most-recent weeks off the shared calendar like before.
+		// Degraded path (no windowed calendar / fetch failure): slice
+		// the most-recent weeks off the shared calendar.
 		cal := resolveContributionCalendar(ctx, pc)
 		if cal == nil || len(cal.Weeks) == 0 {
 			return &Result{
@@ -257,7 +253,7 @@ func computeStreak(days []int) Streak {
 
 func parseDuration(in map[string]any) string {
 	if in == nil {
-		return "half-year"
+		return pluginutil.DefaultString("plugin_isocalendar_duration")
 	}
 	if v, ok := in["plugin_isocalendar_duration"]; ok {
 		if s, ok := v.(string); ok {
@@ -267,5 +263,5 @@ func parseDuration(in map[string]any) string {
 			}
 		}
 	}
-	return "half-year"
+	return pluginutil.DefaultString("plugin_isocalendar_duration")
 }

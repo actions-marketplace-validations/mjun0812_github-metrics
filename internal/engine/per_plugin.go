@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mjun0812/github-metrics/internal/markdown"
 	"github.com/mjun0812/github-metrics/internal/render"
 	"github.com/mjun0812/github-metrics/internal/templates"
 )
@@ -19,36 +20,120 @@ type PerPluginResult struct {
 }
 
 // ComputePerPlugin runs the full plugin data-collection stage once (via
-// Compute with template="noop"), then renders each plugin enabled in
+// Compute with no template), then renders each plugin enabled in
 // req.Inputs (plugin_<slug>=truthy) into a standalone SVG file.
 // Plugin-local failures are recorded in PerPluginResult.Error and skip
-// only that plugin's file; other plugins continue.
+// only that plugin's file; other plugins continue. The errors plugins
+// recorded during data collection are returned like Result.Errors, and
+// req.Die makes the first one fatal as it does in Compute.
 //
 // Design decision: single Compute pass + partial-render per plugin (efficient).
 // Running Compute N times would re-fetch GitHub API data N times.
-func ComputePerPlugin(ctx context.Context, req Request, deps Deps) ([]*PerPluginResult, error) {
+func ComputePerPlugin(ctx context.Context, req Request, deps Deps) ([]*PerPluginResult, []error, error) {
+	run, err := computePerPlugin(ctx, req, deps, "svg")
+	if err != nil {
+		return nil, nil, err
+	}
+	return run.results, run.res.Errors, nil
+}
+
+// MarkdownBundle is the output of [ComputeMarkdownBundle]: the
+// per-plugin SVGs and the markdown document that embeds them.
+type MarkdownBundle struct {
+	SVGs     []*PerPluginResult
+	Markdown []byte
+	// Embedded lists, in plugin order, the plugins the markdown embeds
+	// through `<img>` as their SVG. A section the markdown template has
+	// no marker for is not embedded.
+	Embedded []string
+}
+
+// ComputeMarkdownBundle renders the per-plugin SVGs as
+// [ComputePerPlugin] does, then the markdown document from the same
+// data. A plugin with a markdown partial renders as markdown; any other
+// is embedded through `<img>` as its SVG, at svgDir + "<slug>.svg"
+// (svgDir is the SVG directory relative to the markdown file, "" or
+// ending in "/"). A plugin whose SVG failed is left out.
+func ComputeMarkdownBundle(ctx context.Context, req Request, deps Deps, svgDir string) (*MarkdownBundle, []error, error) {
+	if deps.Logger == nil {
+		deps.Logger = slog.Default()
+	}
+	// Reject a template without markdown output before fetching data.
+	if tmpl, ok := templates.Get(perPluginTemplateName(req)); ok {
+		if err := tmpl.Check(req.Inputs, string(req.Account), "markdown"); err != nil {
+			return nil, nil, fmt.Errorf("engine: ComputeMarkdownBundle: %w", err)
+		}
+	}
+	run, err := computePerPlugin(ctx, req, deps, "markdown")
+	if err != nil {
+		return nil, nil, err
+	}
+	written := make(map[string]bool, len(run.results))
+	for _, pr := range run.results {
+		written[pr.Plugin] = pr.Error == nil && len(pr.Output) > 0
+	}
+	var rendered []string
+	svgPath := func(slug string) (string, bool) {
+		if !written[slug] {
+			return "", false
+		}
+		rendered = append(rendered, slug)
+		return svgDir + slug + ".svg", true
+	}
+	pcPartial := &templates.PartialContext{
+		Inputs:   req.Inputs,
+		Logger:   deps.Logger,
+		Data:     run.res.Data,
+		Provider: run.res.Provider,
+		Now:      deps.Now,
+	}
+	doc, err := renderMarkdown(ctx, req, deps, run.tmpl, pcPartial, svgPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	var embedded []string
+	for _, slug := range rendered {
+		if strings.Contains(doc, markdown.SVGEmbed(slug, svgDir+slug+".svg")) {
+			embedded = append(embedded, slug)
+		}
+	}
+	return &MarkdownBundle{SVGs: run.results, Markdown: []byte(doc), Embedded: embedded}, run.res.Errors, nil
+}
+
+// perPluginRun is what computePerPlugin produced: the collected data,
+// the template it rendered with and one result per enabled plugin.
+type perPluginRun struct {
+	res     *Result
+	tmpl    templates.Template
+	results []*PerPluginResult
+}
+
+// computePerPlugin collects the data once and renders each enabled
+// plugin into a standalone SVG. The deferred fixups run for
+// fixupFormat, the format of the document the SVGs end up in: svg, or
+// markdown when a markdown document embeds them.
+func computePerPlugin(ctx context.Context, req Request, deps Deps, fixupFormat string) (*perPluginRun, error) {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
 	}
 
-	// Stage 1+2: data collection without rendering (noop template + json format
-	// skips the dispatchOutput template-render stage but still runs core + RunPlugins).
-	dataReq := req
-	dataReq.Template = "noop"
-	dataReq.Format = "json"
-	res, err := Compute(ctx, dataReq, deps)
-	if err != nil {
-		return nil, fmt.Errorf("engine: ComputePerPlugin: data collection: %w", err)
-	}
-
-	// Resolve the template used for per-plugin partial renders.
-	templateName := req.Template
-	if templateName == "" || templateName == "noop" {
-		templateName = "classic"
-	}
+	// The template is looked up before any data is fetched, so an
+	// unknown name fails without spending API requests.
+	templateName := perPluginTemplateName(req)
 	tmpl, tmplErr := templates.MustGet(templateName)
 	if tmplErr != nil {
 		return nil, fmt.Errorf("engine: ComputePerPlugin: template %q: %w", templateName, tmplErr)
+	}
+
+	// Stage 1+2: data collection without rendering (no template + json format
+	// skips the dispatchOutput template-render stage but still runs core + RunPlugins).
+	dataReq := req
+	dataReq.Template = ""
+	dataReq.Format = "json"
+	dataReq.fixupFormat = fixupFormat
+	res, err := Compute(ctx, dataReq, deps)
+	if err != nil {
+		return nil, fmt.Errorf("engine: ComputePerPlugin: data collection: %w", err)
 	}
 
 	// Determine the set of plugins to render.
@@ -57,14 +142,23 @@ func ComputePerPlugin(ctx context.Context, req Request, deps Deps) ([]*PerPlugin
 	// #409 Phase C: per-plugin partials emit native SVG with a
 	// Go-computed height, so there is no measurement pass — the
 	// per-plugin path emits SVG directly and never rasterizes.
-	stages := buildPipelineStages(ctx, req.Inputs, imageFetcher(deps))
+	stages := buildPipelineStages(ctx, req.Inputs, deps.HTTPClient)
 
 	results := make([]*PerPluginResult, 0, len(targets))
 	for _, slug := range targets {
 		pr := renderOnePlugin(ctx, slug, req, deps, tmpl, res, stages)
 		results = append(results, pr)
 	}
-	return results, nil
+	return &perPluginRun{res: res, tmpl: tmpl, results: results}, nil
+}
+
+// perPluginTemplateName is the template per-plugin renders use:
+// req.Template, or classic when it names none.
+func perPluginTemplateName(req Request) string {
+	if req.Template == "" {
+		return "classic"
+	}
+	return req.Template
 }
 
 // renderOnePlugin renders a single plugin's partial into a standalone SVG.
@@ -96,6 +190,7 @@ func renderOnePlugin(
 		Logger:   deps.Logger,
 		Data:     res.Data,
 		Provider: res.Provider,
+		Now:      deps.Now,
 	}
 
 	rendered, rerr := tmpl.Run(ctx, pcPartial)
@@ -113,7 +208,7 @@ func renderOnePlugin(
 	// #409 Phase C: the partial's native SVG already carries its final
 	// Go-computed height, so no resize pass is needed — emit the
 	// decorated SVG directly.
-	pr.Output = []byte(decorated)
+	pr.Output = []byte(render.EnsureTrailingNewline(decorated))
 	return pr
 }
 

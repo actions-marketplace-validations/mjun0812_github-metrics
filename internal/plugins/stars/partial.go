@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/mjun0812/github-metrics/internal/locale"
+	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
 	"github.com/mjun0812/github-metrics/internal/templates/classic/partials"
@@ -15,31 +16,6 @@ import (
 
 func init() {
 	partials.Register("plugin."+Name, Partial)
-}
-
-var (
-	nowMu   sync.RWMutex
-	nowFunc = time.Now
-)
-
-// SetNowForTest overrides the stars partial clock and returns a restore function.
-func SetNowForTest(fn func() time.Time) func() {
-	nowMu.Lock()
-	old := nowFunc
-	nowFunc = fn
-	nowMu.Unlock()
-	return func() {
-		nowMu.Lock()
-		nowFunc = old
-		nowMu.Unlock()
-	}
-}
-
-func currentNow() time.Time {
-	nowMu.RLock()
-	fn := nowFunc
-	nowMu.RUnlock()
-	return fn()
 }
 
 // starOcticon is the upstream `<%- octicon "star" %>` 16x16 path used
@@ -93,9 +69,6 @@ func langDotOcticon(color string) string {
 // `class="repository"` / `data-stars` / `data-forks` DOM hooks and the
 // partial reports its consumed pixel height (#409 Phase B2).
 func Partial(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -117,13 +90,14 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	header, y := chrome.SVGSectionHeader(starOcticon, "Recently starred repositories")
 	body.WriteString(header)
 
+	dateLocale := plugins.DateTimeLocaleOf(pc.Data)
 	for _, s := range r.List {
 		y += cardMargin
 		var card strings.Builder
 
 		date := ""
 		if !s.StarredAt.IsZero() {
-			date = "starred " + formatStarredAt(s.StarredAt, currentNow())
+			date = "starred " + formatStarredAt(s.StarredAt, pc.Now(), dateLocale)
 		}
 		icon := repoOcticon
 		if s.IsFork {
@@ -166,7 +140,7 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	return chrome.WrapSection("stars", height, body.String()), height, nil
 }
 
-func formatStarredAt(t, now time.Time) string {
+func formatStarredAt(t, now time.Time, dateLocale locale.DateTime) string {
 	if t.IsZero() {
 		return ""
 	}
@@ -184,7 +158,7 @@ func formatStarredAt(t, now time.Time) string {
 		n := int(math.Floor(days))
 		return fmt.Sprintf("%d day%s ago", n, pluralSuffix(days >= 2))
 	default:
-		return t.UTC().Format("Jan 02 2006")
+		return dateLocale.Medium(t.UTC())
 	}
 }
 

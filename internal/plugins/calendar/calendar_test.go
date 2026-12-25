@@ -2,13 +2,14 @@ package calendar_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/mjun0812/github-metrics/internal/dataprovider"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/calendar"
 	"github.com/mjun0812/github-metrics/internal/templates"
@@ -43,12 +44,39 @@ func run(t *testing.T, cal *plugins.ContributionCalendar, inputs map[string]any)
 	for k, v := range inputs {
 		in[k] = v
 	}
-	pc := &plugins.PluginContext{Data: data, Inputs: in}
+	pc := &plugins.PluginContext{Data: data, Inputs: in, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	return out.(*calendar.Result)
+}
+
+// TestRun_ProfileErrorRunsAsUser checks a failed profile lookup leaves
+// the login treated as a user, so the calendar still renders.
+func TestRun_ProfileErrorRunsAsUser(t *testing.T) {
+	t.Parallel()
+	provider := dataprovidertest.NewCountingMock()
+	provider.ProfileFn = func(context.Context) (*plugins.Profile, error) { return nil, errors.New("502 Bad Gateway") }
+	provider.UserFn = func(context.Context) (*plugins.User, error) { return nil, errors.New("502 Bad Gateway") }
+	provider.CommitCalendarFn = func(context.Context) (*plugins.ContributionCalendar, error) {
+		return &plugins.ContributionCalendar{TotalContributions: 1, Weeks: []plugins.ContributionWeek{
+			{Days: []plugins.ContributionDay{{Date: "2026-12-01", ContributionCount: 1}}},
+		}}, nil
+	}
+	pc := &plugins.PluginContext{
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_calendar": true},
+		Provider: provider,
+		Now:      time.Now,
+	}
+	out, err := calendar.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if r := out.(*calendar.Result); r.Skipped || len(r.Years) == 0 {
+		t.Errorf("Skipped = %v (%s), years = %d; want the calendar rendered", r.Skipped, r.SkippedReason, len(r.Years))
+	}
 }
 
 func TestRun_NoCalendar_Skipped(t *testing.T) {
@@ -65,50 +93,28 @@ func TestRun_NoCalendar_Skipped(t *testing.T) {
 func TestRun_LimitKeepsMostRecentYears(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		limit int
-		want  []int
+		inputs map[string]any
+		limit  int
+		want   []int
 	}{
-		{0, []int{2026, 2025, 2024, 2023}},
-		{2, []int{2026, 2025}},
+		{nil, 1, []int{2026}},
+		{map[string]any{"plugin_calendar_limit": 0}, 0, []int{2026, 2025, 2024, 2023}},
+		{map[string]any{"plugin_calendar_limit": 2}, 2, []int{2026, 2025}},
 	} {
-		r := run(t, makeCal([]int{2023, 2024, 2025, 2026}), map[string]any{
-			"plugin_calendar_limit": tc.limit,
-		})
-		got := make([]int, 0, len(r.Years))
-		for _, y := range r.Years {
-			got = append(got, y.Year)
+		result := run(t, makeCal([]int{2023, 2024, 2025, 2026}), tc.inputs)
+		years := make([]int, 0, len(result.Years))
+		for _, year := range result.Years {
+			years = append(years, year.Year)
 		}
-		if !slices.Equal(got, tc.want) {
-			t.Errorf("limit=%d: years = %v, want %v", tc.limit, got, tc.want)
+		if result.Skipped || result.Limit != tc.limit || !slices.Equal(years, tc.want) {
+			t.Errorf("inputs %v: skipped=%v, limit=%d, years=%v, want limit=%d and years=%v", tc.inputs, result.Skipped, result.Limit, years, tc.limit, tc.want)
 		}
-	}
-}
-
-// TestRun_DefaultLimitSingleYear is the regression for #444: with no explicit
-// plugin_calendar_limit, the metadata default (1) must be applied so only the
-// most-recent year is rendered (matching upstream), not all years.
-func TestRun_DefaultLimitSingleYear(t *testing.T) {
-	t.Parallel()
-	r := run(t, makeCal([]int{2025, 2026}), nil)
-	if r.Skipped {
-		t.Fatalf("unexpected Skipped")
-	}
-	if len(r.Years) != 1 {
-		t.Fatalf("default limit should keep 1 year; got %d years: %+v", len(r.Years), r.Years)
-	}
-	if r.Years[0].Year != 2026 {
-		t.Errorf("default limit should keep most-recent year 2026; got %d", r.Years[0].Year)
-	}
-	if r.Limit != 1 {
-		t.Errorf("Limit should default to 1; got %d", r.Limit)
 	}
 }
 
 func TestRun_FetchesFullCalendarYears(t *testing.T) {
-	restore := calendar.SetNowForTest(func() time.Time {
-		return time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	})
-	defer restore()
+	t.Parallel()
+	clock := mocks.FixedClock(time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC))
 
 	data := plugins.NewData()
 	data.User = &plugins.User{
@@ -137,8 +143,10 @@ func TestRun_FetchesFullCalendarYears(t *testing.T) {
 		t,
 		mocks.WithGraphQL(mux),
 		mocks.WithData(data),
+		mocks.WithNow(clock),
 		mocks.WithInputs(map[string]any{"user": "octocat", "plugin_calendar": true, "plugin_calendar_limit": 0}),
 	)
+	pc.Provider = dataprovidertest.FromData(data)
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -156,10 +164,8 @@ func TestRun_FetchesFullCalendarYears(t *testing.T) {
 }
 
 func TestRun_FetchesLimitedCalendarYears(t *testing.T) {
-	restore := calendar.SetNowForTest(func() time.Time {
-		return time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	})
-	defer restore()
+	t.Parallel()
+	clock := mocks.FixedClock(time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC))
 
 	for _, tc := range []struct {
 		name          string
@@ -181,6 +187,13 @@ func TestRun_FetchesLimitedCalendarYears(t *testing.T) {
 			limit:         10,
 			wantFirstFrom: "2024-03-02T09:08:07Z",
 		},
+		{
+			// a negative limit starts whole years before creation.
+			name:          "before-creation",
+			createdAt:     time.Date(2024, 3, 2, 9, 8, 7, 0, time.UTC),
+			limit:         -2,
+			wantFirstFrom: "2022-01-01T00:00:00Z",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := plugins.NewData()
@@ -197,8 +210,10 @@ func TestRun_FetchesLimitedCalendarYears(t *testing.T) {
 				t,
 				mocks.WithGraphQL(mux),
 				mocks.WithData(data),
+				mocks.WithNow(clock),
 				mocks.WithInputs(map[string]any{"user": "octocat", "plugin_calendar": true, "plugin_calendar_limit": tc.limit}),
 			)
+			pc.Provider = dataprovidertest.FromData(data)
 			if _, err := calendar.Plugin.Run(context.Background(), pc); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -218,10 +233,8 @@ func TestRun_FetchesLimitedCalendarYears(t *testing.T) {
 // return it as two partial weeks and calendar.go would emit two broken
 // columns.
 func TestRun_ChunkBoundaryWeekStaysWhole(t *testing.T) {
-	restore := calendar.SetNowForTest(func() time.Time {
-		return time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	})
-	defer restore()
+	t.Parallel()
+	clock := mocks.FixedClock(time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC))
 
 	data := plugins.NewData()
 	data.User = &plugins.User{
@@ -238,8 +251,10 @@ func TestRun_ChunkBoundaryWeekStaysWhole(t *testing.T) {
 		t,
 		mocks.WithGraphQL(mux),
 		mocks.WithData(data),
+		mocks.WithNow(clock),
 		mocks.WithInputs(map[string]any{"user": "octocat", "plugin_calendar": true, "plugin_calendar_limit": 1}),
 	)
+	pc.Provider = dataprovidertest.FromData(data)
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -283,10 +298,10 @@ func sundayWeeksJSON(t *testing.T, fromDate, toDate string) string {
 	}
 	weekStart := from.AddDate(0, 0, -int(from.Weekday())) // back to Sunday
 	var weeks []string
-	for w := weekStart; !w.After(to); w = w.AddDate(0, 0, 7) {
+	for week := weekStart; !week.After(to); week = week.AddDate(0, 0, 7) {
 		var days []string
 		for i := 0; i < 7; i++ {
-			day := w.AddDate(0, 0, i)
+			day := week.AddDate(0, 0, i)
 			if day.Before(from) || day.After(to) {
 				continue
 			}
@@ -298,7 +313,7 @@ func sundayWeeksJSON(t *testing.T, fromDate, toDate string) string {
 			continue
 		}
 		weeks = append(weeks, fmt.Sprintf(`{"firstDay":"%s","contributionDays":[%s]}`,
-			w.Format("2006-01-02"), strings.Join(days, ",")))
+			week.Format("2006-01-02"), strings.Join(days, ",")))
 	}
 	return fmt.Sprintf(`{"data":{"user":{"contributionsCollection":{"contributionCalendar":{"weeks":[%s]}}}}}`,
 		strings.Join(weeks, ","))
@@ -312,15 +327,15 @@ func assertWholeWeek(t *testing.T, weeks []calendar.CalendarWeek, wantSunday str
 	if err != nil {
 		t.Fatalf("parse %q: %v", wantSunday, err)
 	}
-	for _, w := range weeks {
-		if len(w.ContributionDays) == 0 || w.ContributionDays[0].Date != wantSunday {
+	for _, week := range weeks {
+		if len(week.ContributionDays) == 0 || week.ContributionDays[0].Date != wantSunday {
 			continue
 		}
-		if len(w.ContributionDays) != 7 {
+		if len(week.ContributionDays) != 7 {
 			t.Fatalf("week of %s has %d cells, want a whole 7-cell column: %+v",
-				wantSunday, len(w.ContributionDays), w.ContributionDays)
+				wantSunday, len(week.ContributionDays), week.ContributionDays)
 		}
-		for i, d := range w.ContributionDays {
+		for i, d := range week.ContributionDays {
 			want := sunday.AddDate(0, 0, i).Format("2006-01-02")
 			if d.Date != want {
 				t.Fatalf("week of %s cell %d = %s, want %s", wantSunday, i, d.Date, want)
@@ -335,10 +350,7 @@ func TestRun_FetchedCalendarOverridesComputedCalendar(t *testing.T) {
 	// Pin the clock early in the year so the single fetched year fits in
 	// one 13-week window; a fixed OnBody response would otherwise be
 	// replayed (and double-counted) across multiple chunks.
-	restore := calendar.SetNowForTest(func() time.Time {
-		return time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	})
-	defer restore()
+	clock := mocks.FixedClock(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
 
 	data := plugins.NewData()
 	data.User = &plugins.User{
@@ -352,8 +364,10 @@ func TestRun_FetchedCalendarOverridesComputedCalendar(t *testing.T) {
 		t,
 		mocks.WithGraphQL(mux),
 		mocks.WithData(data),
+		mocks.WithNow(clock),
 		mocks.WithInputs(map[string]any{"user": "octocat", "plugin_calendar": true, "plugin_calendar_limit": 1}),
 	)
+	pc.Provider = dataprovidertest.FromData(data)
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -379,6 +393,7 @@ func TestRun_FetchErrorFallsBackToComputedCalendar(t *testing.T) {
 		mocks.WithData(data),
 		mocks.WithInputs(map[string]any{"user": "octocat", "plugin_calendar": true, "plugin_calendar_limit": 1}),
 	)
+	pc.Provider = dataprovidertest.FromData(data)
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -417,7 +432,7 @@ func TestPartial_NativeSVG(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(calendar.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, h, err := calendar.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -437,26 +452,45 @@ func TestPartial_NativeSVG(t *testing.T) {
 	}
 }
 
-// TestRun_PluginDisabled_Skipped covers the gate-off path: without a
-// truthy `plugin_calendar` input, Run must Skip before reaching the
-// dataprovider or any API client. The GraphQL mux has no handlers, so
-// any GraphQL call fails the test.
 func TestRun_PluginDisabled_Skipped(t *testing.T) {
 	t.Parallel()
-	gql := mocks.NewGraphQLMux(t)
-	rest := mocks.NewRESTMux(t)
-	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithREST(rest))
-	pc.Provider = dataprovider.New("octocat", "", pc.GraphQL, pc.REST, pc.Logger, dataprovider.Options{})
+	result := mocks.RunDisabledPlugin(t, calendar.Plugin).(*calendar.Result)
+	if !result.Skipped || result.SkippedReason != "plugin disabled" {
+		t.Errorf("Skipped = %v, reason = %q, want plugin disabled", result.Skipped, result.SkippedReason)
+	}
+}
 
+// TestRun_OrganizationSkipped verifies an organization profile skips the
+// plugin without requesting the user-scoped contribution calendar.
+func TestRun_OrganizationSkipped(t *testing.T) {
+	t.Parallel()
+	mock := dataprovidertest.NewCountingMock()
+	mock.ProfileFn = func(context.Context) (*plugins.Profile, error) {
+		return &plugins.Profile{
+			Kind:         plugins.ProfileKindOrganization,
+			Organization: &plugins.Organization{Login: "octo-org"},
+		}, nil
+	}
+	calendarCalls := 0
+	mock.CommitCalendarFn = func(context.Context) (*plugins.ContributionCalendar, error) {
+		calendarCalls++
+		return makeCal([]int{2025}), nil
+	}
+	pc := &plugins.PluginContext{
+		Inputs:   map[string]any{"plugin_calendar": true},
+		Data:     plugins.NewData(),
+		Provider: mock,
+		Now:      time.Now,
+	}
 	out, err := calendar.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	r := out.(*calendar.Result)
-	if !r.Skipped || r.SkippedReason != "plugin disabled" {
-		t.Errorf("Skipped = %v, SkippedReason = %q; want true, %q", r.Skipped, r.SkippedReason, "plugin disabled")
+	result := out.(*calendar.Result)
+	if !result.Skipped || result.SkippedReason != "not applicable to organizations" {
+		t.Errorf("Result = %+v, want skipped as not applicable to organizations", result)
 	}
-	if n := rest.TotalCalls(); n != 0 {
-		t.Errorf("REST calls = %d, want 0", n)
+	if calendarCalls != 0 {
+		t.Errorf("CommitCalendar called %d times for an organization, want 0", calendarCalls)
 	}
 }

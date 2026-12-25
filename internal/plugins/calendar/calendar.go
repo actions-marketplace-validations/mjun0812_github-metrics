@@ -68,16 +68,14 @@ type ContributionCell struct {
 }
 
 // Run aggregates ContributionCalendar.Weeks into per-year × per-month
-// totals. Limit caps the number of most-recent years returned (0 =
-// unlimited).
+// totals. A positive limit caps the number of most-recent years
+// returned; 0 returns every year since the account was created, and a
+// negative limit also the years before it that fetchYearlyWeeks added.
 func (p *calendarPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin disabled",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Years:         []YearCalendar{},
 		}, nil
 	}
@@ -88,11 +86,19 @@ func (p *calendarPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (an
 			Years:         []YearCalendar{},
 		}, nil
 	}
+	// Calendars are user-only; an organization has no contribution calendar.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
+		return &Result{
+			Skipped:       true,
+			SkippedReason: reason,
+			Years:         []YearCalendar{},
+		}, nil
+	}
 	// plugin_calendar_limit defaults to 1 per assets/plugins/calendar/metadata.yml
 	// (display the last year only). The key is absent unless the user sets it
 	// explicitly, so apply the metadata default here instead of falling back to
 	// the Go zero value (0 = "all years"), matching upstream's index.mjs.
-	limit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_calendar_limit", 1)
+	limit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_calendar_limit")
 	weeks := []plugins.ContributionWeek{}
 	if fetched, err := fetchYearlyWeeks(ctx, pc, limit); err != nil {
 		pc.Data.AppendError(fmt.Errorf("calendar: yearly fetch: %w", err))
@@ -197,7 +203,7 @@ func parseDate(s string) (year, month int, ok bool) {
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
 		return 0, 0, false
 	}
-	y, err := strconv.Atoi(s[:4])
+	parsedYear, err := strconv.Atoi(s[:4])
 	if err != nil {
 		return 0, 0, false
 	}
@@ -205,7 +211,7 @@ func parseDate(s string) (year, month int, ok bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	return y, m, true
+	return parsedYear, m, true
 }
 
 func sortInts(s []int) {

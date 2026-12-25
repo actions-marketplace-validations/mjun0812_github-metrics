@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/stars"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
 // graphqlMux serves a single canned GraphQL response. status/body
@@ -71,6 +73,7 @@ func TestRun_Normal(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_stars": true},
 		GraphQL: newGQL(t, mux),
+		Now:     time.Now,
 	}
 	out, err := stars.Plugin.Run(context.Background(), pc)
 	if err != nil {
@@ -111,28 +114,28 @@ func TestRun_Normal(t *testing.T) {
 	}
 }
 
-// TestRun_Limit guards the #472-class failure: GitHub rejects a
-// connection `first` above 100 with EXCESSIVE_PAGINATION, which would
-// fail the whole UserStarredRepositories query and blank the section.
-// plugin_stars_limit above 100 must clamp.
+// TestRun_Limit verifies plugin_stars_limit is honored. The action
+// clamps it to its metadata.yml maximum of 100, GitHub's connection
+// ceiling (#472; TestAssembleInputs_ClampsNumberInputs).
 func TestRun_Limit(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ in, want int }{
+	for _, tc := range []struct{ in, want int }{
 		{8, 8},
-		{150, 100},
+		{100, 100},
 	} {
 		mux := &graphqlMux{body: `{"data":{"user":{"starredRepositories":{"totalCount":0,"edges":[]}}}}`}
 		pc := &plugins.PluginContext{
 			Data:    plugins.NewData(),
-			Inputs:  map[string]any{"user": "octocat", "plugin_stars": true, "plugin_stars_limit": c.in},
+			Inputs:  map[string]any{"user": "octocat", "plugin_stars": true, "plugin_stars_limit": tc.in},
 			GraphQL: newGQL(t, mux),
+			Now:     time.Now,
 		}
 		out, err := stars.Plugin.Run(context.Background(), pc)
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if r := out.(*stars.Result); r.Limit != c.want {
-			t.Errorf("plugin_stars_limit=%d: Limit = %d, want %d", c.in, r.Limit, c.want)
+		if r := out.(*stars.Result); r.Limit != tc.want {
+			t.Errorf("plugin_stars_limit=%d: Limit = %d, want %d", tc.in, r.Limit, tc.want)
 		}
 	}
 }
@@ -144,6 +147,7 @@ func TestRun_NilUser(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_stars": true},
 		GraphQL: newGQL(t, mux),
+		Now:     time.Now,
 	}
 	out, _ := stars.Plugin.Run(context.Background(), pc)
 	r := out.(*stars.Result)
@@ -162,6 +166,7 @@ func TestRun_5xxRetryable(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_stars": true},
 		GraphQL: newGQL(t, mux),
+		Now:     time.Now,
 	}
 	_, err := stars.Plugin.Run(context.Background(), pc)
 	if err == nil {
@@ -170,16 +175,6 @@ func TestRun_5xxRetryable(t *testing.T) {
 	var re *xerrors.RetryableError
 	if !errors.As(err, &re) {
 		t.Errorf("error type = %T, want *RetryableError", err)
-	}
-}
-
-func TestRun_NilGraphQL_Skipped(t *testing.T) {
-	t.Parallel()
-	pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: map[string]any{"user": "octocat", "plugin_stars": true}}
-	out, _ := stars.Plugin.Run(context.Background(), pc)
-	r := out.(*stars.Result)
-	if !r.Skipped {
-		t.Errorf("nil GraphQL should yield Skipped")
 	}
 }
 
@@ -194,6 +189,7 @@ func TestRun_LicenseNoAssertion(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_stars": true},
 		GraphQL: newGQL(t, mux),
+		Now:     time.Now,
 	}
 	out, err := stars.Plugin.Run(context.Background(), pc)
 	if err != nil {
@@ -229,7 +225,7 @@ func TestPartial_RendersRepoMetadata(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(stars.Name, r)
-	got, _, err := stars.Partial(context.Background(), &templates.PartialContext{Data: data})
+	got, _, err := stars.Partial(context.Background(), &templates.PartialContext{Data: data, Now: time.Now})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
@@ -256,8 +252,7 @@ func TestPartial_RendersRepoMetadata(t *testing.T) {
 // negative-duration clamp for future timestamps.
 func TestPartial_RelativeStarredDateBoundaries(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
-	restore := stars.SetNowForTest(func() time.Time { return now })
-	defer restore()
+	clock := mocks.FixedClock(now)
 
 	r := &stars.Result{
 		List: []stars.StarredRepo{
@@ -275,7 +270,7 @@ func TestPartial_RelativeStarredDateBoundaries(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(stars.Name, r)
-	got, _, err := stars.Partial(context.Background(), &templates.PartialContext{Data: data})
+	got, _, err := stars.Partial(context.Background(), &templates.PartialContext{Data: data, Now: clock})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
@@ -283,7 +278,7 @@ func TestPartial_RelativeStarredDateBoundaries(t *testing.T) {
 		"starred 2 hours ago",
 		"starred 3 days ago",
 		"starred 1 day ago",
-		"starred Apr 10 2026",
+		"starred 10 Apr 2026",
 		"starred 0 hours ago",
 	} {
 		if !strings.Contains(got, want) {
@@ -292,5 +287,49 @@ func TestPartial_RelativeStarredDateBoundaries(t *testing.T) {
 	}
 	if strings.Contains(got, "0 hour ago") {
 		t.Fatalf("clamped future timestamp must read '0 hours ago' (plural), got %s", got)
+	}
+}
+
+// TestRun_PrivateStarred asserts a private starred repository is listed
+// only when repositories_private is show.
+func TestRun_PrivateStarred(t *testing.T) {
+	t.Parallel()
+	body := `{"data":{"user":{"starredRepositories":{"totalCount":2,"edges":[
+		{"starredAt":"2026-05-10T00:00:00Z","node":{"nameWithOwner":"acme/secret","description":null,"url":"https://github.com/acme/secret","isPrivate":true,"isFork":false,"stargazerCount":1,"forkCount":0,"primaryLanguage":null,"licenseInfo":null,"issues":{"totalCount":0},"pullRequests":{"totalCount":0}}},
+		{"starredAt":"2026-05-09T00:00:00Z","node":{"nameWithOwner":"alice/x","description":null,"url":"https://github.com/alice/x","isPrivate":false,"isFork":false,"stargazerCount":100,"forkCount":1,"primaryLanguage":null,"licenseInfo":null,"issues":{"totalCount":0},"pullRequests":{"totalCount":0}}}
+	]}}}}`
+	for _, tc := range []struct {
+		mode string
+		want []string
+	}{
+		{"", []string{"alice/x"}},
+		{"exclude", []string{"alice/x"}},
+		{"show", []string{"acme/secret", "alice/x"}},
+	} {
+		t.Run("mode="+tc.mode, func(t *testing.T) {
+			t.Parallel()
+			inputs := map[string]any{"user": "octocat", "plugin_stars": true}
+			if tc.mode != "" {
+				inputs["repositories_private"] = tc.mode
+			}
+			pc := &plugins.PluginContext{
+				Data:    plugins.NewData(),
+				Inputs:  inputs,
+				GraphQL: newGQL(t, &graphqlMux{body: body}),
+				Now:     time.Now,
+			}
+			out, err := stars.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			list := out.(*stars.Result).List
+			got := make([]string, 0, len(list))
+			for _, repo := range list {
+				got = append(got, repo.NameWithOwner)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("List = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

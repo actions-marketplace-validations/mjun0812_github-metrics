@@ -2,9 +2,12 @@ package action
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
 
 func TestParseFlags_AllRecognized(t *testing.T) {
@@ -32,47 +35,37 @@ func TestParseFlags_AllRecognized(t *testing.T) {
 	}
 }
 
-func TestParseFlags_DefaultsApplied(t *testing.T) {
+// TestParseFlags_UnpassedFlagsKeepInputs asserts only the flags on the
+// command line override inputs: --template and --output, not passed,
+// leave the template and format the other layers set.
+func TestParseFlags_UnpassedFlagsKeepInputs(t *testing.T) {
 	t.Parallel()
-	cf, err := ParseFlags([]string{"--user", "x"})
-	if err != nil {
-		t.Fatalf("ParseFlags: %v", err)
-	}
-	if cf.Template != "classic" || cf.Output != "svg" {
-		t.Errorf("defaults not applied: template=%q output=%q", cf.Template, cf.Output)
+	inputs := map[string]any{"template": "repository", "config_output": "png"}
+	parseFlags(t, "--user", "x").applyFlagsOver(inputs)
+	want := map[string]any{"user": "x", "template": "repository", "config_output": "png"}
+	if !maps.Equal(inputs, want) {
+		t.Errorf("inputs = %v, want %v", inputs, want)
 	}
 }
 
-func TestParseFlags_SkipPrivateRepo(t *testing.T) {
+// TestParseFlags_RepositoriesPrivate asserts private repositories are
+// configured through --plugin repositories_private=<mode>; there is no
+// dedicated flag.
+func TestParseFlags_RepositoriesPrivate(t *testing.T) {
 	t.Parallel()
-	cf, err := ParseFlags([]string{"--user", "x", "--skip-private-repo"})
+	if _, err := ParseFlags([]string{"--skip-private-repo"}); err == nil {
+		t.Error("ParseFlags(--skip-private-repo) succeeded, want an unknown flag error")
+	}
+	cf, err := ParseFlags([]string{"--user", "x", "--plugin", "repositories_private=exclude"})
 	if err != nil {
 		t.Fatalf("ParseFlags: %v", err)
 	}
-	if !cf.SkipPrivateRepo {
-		t.Errorf("--skip-private-repo not parsed: %+v", cf)
-	}
-	inputs, err := cf.ToInvocation(map[string]string{})
+	inputs, _, err := assembleInputs(cf, map[string]string{})
 	if err != nil {
-		t.Fatalf("ToInvocation: %v", err)
+		t.Fatalf("assembleInputs: %v", err)
 	}
-	if inputs["repositories_skip_private"] != true {
-		t.Errorf("repositories_skip_private = %v, want true", inputs["repositories_skip_private"])
-	}
-
-	cf, err = ParseFlags([]string{"--user", "x"})
-	if err != nil {
-		t.Fatalf("ParseFlags: %v", err)
-	}
-	if cf.SkipPrivateRepo {
-		t.Errorf("SkipPrivateRepo must default to false")
-	}
-	inputs, err = cf.ToInvocation(map[string]string{})
-	if err != nil {
-		t.Fatalf("ToInvocation: %v", err)
-	}
-	if _, ok := inputs["repositories_skip_private"]; ok {
-		t.Errorf("repositories_skip_private must not be set without the flag; got %v", inputs["repositories_skip_private"])
+	if inputs["repositories_private"] != "exclude" {
+		t.Errorf("repositories_private = %v, want exclude", inputs["repositories_private"])
 	}
 }
 
@@ -142,63 +135,48 @@ func TestLoadYAMLConfig_NestedSectionMustBeMap(t *testing.T) {
 	}
 }
 
-func TestToInvocation_PriorityCLIBeatsConfig(t *testing.T) {
+func TestAssembleInputs_PriorityCLIBeatsConfig(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "c.yaml")
 	if err := os.WriteFile(cfg, []byte("user: from-config\ntemplate: classic\n"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	cf := &CLIFlags{
-		Config:   cfg,
-		User:     "from-cli",
-		Template: "classic",
-		Output:   "svg",
-		Plugins:  map[string]string{},
-	}
-	inputs, err := cf.ToInvocation(map[string]string{})
+	cf := parseFlags(t, "--config", cfg, "--user", "from-cli", "--template", "classic", "--output", "svg")
+	inputs, _, err := assembleInputs(cf, map[string]string{})
 	if err != nil {
-		t.Fatalf("ToInvocation: %v", err)
+		t.Fatalf("assembleInputs: %v", err)
 	}
 	if inputs["user"] != "from-cli" {
 		t.Errorf("CLI flag must beat YAML config; got %v", inputs["user"])
 	}
 }
 
-func TestToInvocation_PluginsMerged(t *testing.T) {
+func TestAssembleInputs_PluginsMerged(t *testing.T) {
 	t.Parallel()
-	cf := &CLIFlags{
-		User: "x", Template: "classic", Output: "svg",
-		Plugins: map[string]string{"plugin_languages": "true", "plugin_languages_limit": "5"},
-	}
-	inputs, _ := cf.ToInvocation(map[string]string{})
+	cf := parseFlags(t, "--user", "x", "--template", "classic", "--output", "svg", "--plugin", "plugin_languages=true", "--plugin", "plugin_languages_limit=5")
+	inputs, _, _ := assembleInputs(cf, map[string]string{})
 	if inputs["plugin_languages"] != "true" || inputs["plugin_languages_limit"] != "5" {
 		t.Errorf("plugins not merged: %v", inputs)
 	}
 }
 
-func TestToInvocation_RepoOwnerPrefixStripped(t *testing.T) {
+func TestAssembleInputs_RepoOwnerPrefixStripped(t *testing.T) {
 	t.Parallel()
-	cf := &CLIFlags{
-		User:     "octocat",
-		Template: "repository",
-		Repo:     "octocat/hello-world",
-		Output:   "svg",
-		Plugins:  map[string]string{},
-	}
-	inputs, err := cf.ToInvocation(map[string]string{})
+	cf := parseFlags(t, "--user", "octocat", "--template", "repository", "--repo", "octocat/hello-world", "--output", "svg")
+	inputs, _, err := assembleInputs(cf, map[string]string{})
 	if err != nil {
-		t.Fatalf("ToInvocation: %v", err)
+		t.Fatalf("assembleInputs: %v", err)
 	}
 	if inputs["repo"] != "hello-world" {
 		t.Errorf("repo = %v, want hello-world", inputs["repo"])
 	}
 }
 
-func TestToInvocation_ConfigErrorPropagates(t *testing.T) {
+func TestAssembleInputs_ConfigErrorPropagates(t *testing.T) {
 	t.Parallel()
-	cf := &CLIFlags{Config: filepath.Join(t.TempDir(), "missing.yaml"), Plugins: map[string]string{}}
-	if _, err := cf.ToInvocation(map[string]string{}); err == nil {
+	cf := parseFlags(t, "--config", filepath.Join(t.TempDir(), "missing.yaml"))
+	if _, _, err := assembleInputs(cf, map[string]string{}); err == nil {
 		t.Errorf("expected config load error")
 	}
 }
@@ -237,19 +215,60 @@ func TestResolveOutputWriter_FilePath_MkdirP(t *testing.T) {
 
 // equalAny is a forgiving equality for map values that may differ in
 // integer width (yaml.v3 → int vs literal int).
-func equalAny(a, b any) bool {
-	switch av := a.(type) {
+func equalAny(got, want any) bool {
+	switch av := got.(type) {
 	case int:
-		if bv, ok := b.(int); ok {
+		if bv, ok := want.(int); ok {
 			return av == bv
 		}
-		if bv, ok := b.(int64); ok {
+		if bv, ok := want.(int64); ok {
 			return int64(av) == bv
 		}
 	case int64:
-		if bv, ok := b.(int); ok {
+		if bv, ok := want.(int); ok {
 			return av == int64(bv)
 		}
 	}
-	return a == b
+	return got == want
+}
+
+// TestApplyFlagsOver_ExplicitFalseBools verifies that an explicit
+// `--flag=false` overrides a true value from the env / YAML layer
+// instead of being recorded as true.
+func TestApplyFlagsOver_ExplicitFalseBools(t *testing.T) {
+	t.Parallel()
+	cf, err := ParseFlags([]string{"--dryrun=false", "--combined=false"})
+	if err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	inputs := map[string]any{"dryrun": true, "combined": true}
+	cf.applyFlagsOver(inputs)
+	for _, key := range []string{"dryrun", "combined"} {
+		if pluginutil.ReadBoolDefault(inputs, key) {
+			t.Errorf("%s = %v, want false from the explicit flag", key, inputs[key])
+		}
+	}
+
+	cf, err = ParseFlags([]string{"--dryrun", "--combined"})
+	if err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	inputs = map[string]any{}
+	cf.applyFlagsOver(inputs)
+	for _, key := range []string{"dryrun", "combined"} {
+		if !pluginutil.ReadBoolDefault(inputs, key) {
+			t.Errorf("%s = %v, want true from the bare flag", key, inputs[key])
+		}
+	}
+}
+
+// parseFlags parses args as the metrics-cli command line, failing the
+// test on a parse error.
+func parseFlags(t *testing.T, args ...string) *CLIFlags {
+	t.Helper()
+	cf, err := ParseFlags(args)
+	if err != nil {
+		t.Fatalf("ParseFlags(%q): %v", args, err)
+	}
+	return cf
 }

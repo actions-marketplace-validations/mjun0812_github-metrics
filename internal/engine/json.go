@@ -5,26 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
 	"github.com/mjun0812/github-metrics/internal/plugins"
+	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
-
-// Marshal serializes the populated Data structure into the upstream-
-// compatible JSON shape. Equivalent to MarshalWithProvider with a nil
-// Provider; preserved for callers (tests, downstream tooling) that
-// construct a fully-populated Data without wiring a dataprovider.
-func Marshal(data *plugins.Data) ([]byte, error) {
-	return MarshalWithProvider(context.Background(), data, nil)
-}
 
 // MarshalWithProvider serializes Data into the upstream-compatible JSON
 // shape, sourcing the user / organization / repository totals from the
-// dataprovider (#603/#605) when one is wired. Falls back to Data fields
-// when Provider is nil or returns an error so unit tests that build
-// Data by hand still produce the expected envelope.
+// dataprovider (#603/#605).
 //
 // The wire format mirrors upstream lowlighter/metrics output keys
 // (account, user, config, computed, plugins, errors) while normalizing
@@ -33,60 +26,88 @@ func Marshal(data *plugins.Data) ([]byte, error) {
 // slices). Cycles in Data.Plugins[*] are replaced with the literal
 // string "[Circular]" so the call never panics on pathological inputs.
 func MarshalWithProvider(ctx context.Context, data *plugins.Data, provider plugins.Provider) ([]byte, error) {
-	out := buildEnvelope(ctx, data, provider)
-	return json.Marshal(out)
+	return json.Marshal(buildEnvelope(ctx, data, provider, envelopeOptions{}))
+}
+
+// marshalEnabled is MarshalWithProvider for a computed request: only
+// the plugins its inputs enable are written, as upstream writes
+// data.plugins[name] only for a plugin whose input is set.
+func marshalEnabled(ctx context.Context, data *plugins.Data, provider plugins.Provider, inputs map[string]any) ([]byte, error) {
+	return json.Marshal(buildEnvelope(ctx, data, provider, envelopeOptions{enabled: enabledBy(inputs)}))
+}
+
+// enabledBy is the envelopeOptions.enabled filter that keeps the
+// plugins inputs enable.
+func enabledBy(inputs map[string]any) func(name string, result any) bool {
+	return func(name string, result any) bool { return pluginEnabled(inputs, name, result) }
+}
+
+// PluginEnvelope is the JSON document a WASM plugin's build function
+// receives: the envelope the json output writes for inputs, with the
+// account's bio, the repository list and the events fetched so far
+// added. A list or field nothing fetched is left out. publicOnly, for a
+// plugin that can send what it reads over the network, leaves out
+// private repositories, non-public events, a private repository card's
+// repo, every built-in plugin's result, and the errors, which can name
+// private repositories.
+func PluginEnvelope(
+	ctx context.Context, data *plugins.Data, provider plugins.Provider, inputs map[string]any, publicOnly bool,
+) ([]byte, error) {
+	return json.Marshal(buildEnvelope(ctx, data, provider, envelopeOptions{
+		enabled: enabledBy(inputs), extended: true, publicOnly: publicOnly,
+	}))
+}
+
+// envelopeOptions tunes buildEnvelope.
+type envelopeOptions struct {
+	// enabled filters the plugins written; nil writes them all.
+	enabled func(name string, result any) bool
+	// extended adds what PluginEnvelope documents.
+	extended bool
+	// publicOnly leaves private repositories out of the extended list.
+	publicOnly bool
+}
+
+// pluginEnabled reports whether the plugin_<name> input enables the
+// plugin that produced result. A sub-plugin such as languages.indepth,
+// which upstream folds into its parent, is written when the parent is
+// enabled and the sub-plugin itself did not skip.
+func pluginEnabled(inputs map[string]any, name string, result any) bool {
+	parent, _, sub := strings.Cut(name, ".")
+	if !pluginutil.TruthyInput(inputs, "plugin_"+parent) {
+		return false
+	}
+	if sr, ok := result.(interface{ IsSkipped() bool }); sub && ok && sr.IsSkipped() {
+		return false
+	}
+	return true
 }
 
 // buildEnvelope assembles the top-level JSON shape from Data. Each
 // branch normalizes its value via cycleDetector.normalize so the
 // resulting map can be marshalled by encoding/json without further
-// preprocessing. When provider is non-nil it overrides the
-// user/repositories totals for the user and computed branches so the
-// JSON output reflects the canonical Provider-resolved values rather
-// than whatever the (Provider-migrated) plugin pipeline left on Data.
-func buildEnvelope(ctx context.Context, data *plugins.Data, provider plugins.Provider) map[string]any {
-	envelope := map[string]any{
-		"account": "",
-		"user":    nil,
-		"config":  map[string]any{},
-		"computed": map[string]any{
-			"commits": 0,
-			"repositories": map[string]any{
-				"count":        0,
-				"stargazers":   0,
-				"forks":        0,
-				"releases":     0,
-				"watchers":     0,
-				"issues":       0,
-				"pullRequests": 0,
-				"languages":    map[string]any{},
-				"forked":       0,
-				"deployments":  0,
-			},
-			"licenses": licensesToMap(nil),
-		},
-		"plugins": map[string]any{},
-		"errors":  []map[string]string{},
-	}
-	if data == nil {
-		return envelope
-	}
-
+// preprocessing. The user/repositories totals for the user and computed
+// branches come from provider, so the JSON output reflects the
+// canonical Provider-resolved values.
+//
+// opts selects the plugins written and the extended fields.
+func buildEnvelope(
+	ctx context.Context, data *plugins.Data, provider plugins.Provider, opts envelopeOptions,
+) map[string]any {
+	envelope := map[string]any{}
 	cd := newCycleDetector()
 	envelope["account"] = string(data.Account)
 
-	user := data.User
+	var user *plugins.User
 	withTotals := false
-	repoSummary := data.Computed.Repositories
-	if provider != nil {
-		if u, ok := provider.CachedUserContributions(); ok && u != nil {
-			user, withTotals = u, true
-		} else if u, err := provider.User(ctx); err == nil && u != nil {
-			user = u
-		}
-		if s, err := provider.RepositorySummary(ctx); err == nil && s != nil {
-			repoSummary = *s
-		}
+	var repoSummary plugins.ComputedRepositories
+	if u, ok := provider.CachedUserContributions(); ok && u != nil {
+		user, withTotals = u, true
+	} else if u, err := provider.User(ctx); err == nil && u != nil {
+		user = u
+	}
+	if s, err := provider.RepositorySummary(ctx); err == nil && s != nil {
+		repoSummary = *s
 	}
 	// Mirror core.Plugin's zero-init: a nil Languages map marshals as
 	// `null` in JSON, which breaks downstream consumers that expect an
@@ -99,29 +120,28 @@ func buildEnvelope(ctx context.Context, data *plugins.Data, provider plugins.Pro
 	// The top-level `user` is the account: the user, or for an
 	// organization the organization, as upstream's data.user is.
 	var recent []plugins.ContributionDay
-	if provider != nil {
-		if cal, ok := provider.CachedCommitCalendar(); ok {
-			recent = recentDays(cal)
-		}
+	if cal, ok := provider.CachedCommitCalendar(); ok {
+		recent = recentDays(cal)
 	}
 	account := userToMap(user, withTotals, recent)
 	if m, ok := account.(map[string]any); ok {
 		m["repositories"] = accountRepositories(repoSummary)
-		if provider != nil {
-			if n, ok := provider.CachedContributedTo(); ok {
-				m["repositoriesContributedTo"] = map[string]any{"totalCount": n}
-			}
+		if n, ok := provider.CachedContributedTo(); ok {
+			m["repositoriesContributedTo"] = map[string]any{"totalCount": n}
 		}
 	}
-	if account == nil && provider != nil {
+	if account == nil {
 		if o, err := provider.Organization(ctx); err == nil && o != nil {
 			om := orgToMap(o)
 			om["repositories"] = accountRepositories(repoSummary)
 			account = om
 		}
 	}
+	if opts.extended {
+		extendEnvelope(ctx, envelope, account, user, provider, cd, opts.publicOnly, data.RepoRef())
+	}
 	envelope["user"] = account
-	if r := data.RepoRef(); r != nil {
+	if r := data.RepoRef(); r != nil && (!opts.publicOnly || !r.IsPrivate) {
 		// M7: emit `data.repo` only when the repository template
 		// populated it. Classic-template runs omit the field entirely
 		// (golden classic shape stays unchanged).
@@ -141,16 +161,33 @@ func buildEnvelope(ctx context.Context, data *plugins.Data, provider plugins.Pro
 
 	plugins := map[string]any{}
 	for name, raw := range data.Plugins {
-		v := cd.normalize(raw)
-		// A plugin whose result has no published fields adds nothing.
-		if m, ok := v.(map[string]any); ok && len(m) == 0 {
+		// Built-in results can name private repositories in many
+		// shapes, so a public-only envelope carries none of them.
+		if opts.publicOnly {
+			break
+		}
+		if opts.enabled != nil && !opts.enabled(name, raw) {
 			continue
 		}
-		plugins[name] = v
+		value := cd.normalize(raw)
+		// A plugin whose result has no published fields adds nothing.
+		if m, ok := value.(map[string]any); ok && len(m) == 0 {
+			continue
+		}
+		// A Publisher (plugins.Publisher, a name the local plugins map
+		// shadows here) that publishes nothing is skipped.
+		if _, ok := raw.(interface{ Published() any }); ok && value == nil {
+			continue
+		}
+		plugins[name] = value
 	}
 	envelope["plugins"] = plugins
 
 	errs := make([]map[string]string, 0, len(data.Errors)+1)
+	if opts.publicOnly {
+		envelope["errors"] = errs
+		return envelope
+	}
 	for _, e := range data.Errors {
 		if e == nil {
 			continue
@@ -160,8 +197,45 @@ func buildEnvelope(ctx context.Context, data *plugins.Data, provider plugins.Pro
 	if data.Config.Timezone.Error != nil {
 		errs = append(errs, map[string]string{"error": data.Config.Timezone.Error.Error()})
 	}
+	if data.Config.DateTimeLocale.Error != nil {
+		errs = append(errs, map[string]string{"error": data.Config.DateTimeLocale.Error.Error()})
+	}
 	envelope["errors"] = errs
 	return envelope
+}
+
+// extendEnvelope adds PluginEnvelope's fields to envelope: the user's
+// bio on account, and the repository list and the cached events when
+// provider has them. publicOnly leaves private repositories out of the
+// list, including the private repository of a repository card, which
+// the list carries without its visibility so the built-in plugins show
+// it.
+func extendEnvelope(
+	ctx context.Context, envelope map[string]any, account any, user *plugins.User, provider plugins.Provider,
+	cd *cycleDetector, publicOnly bool, card *plugins.Repo,
+) {
+	if m, ok := account.(map[string]any); ok && user != nil {
+		m["bio"] = user.Bio
+	}
+	if repos, err := provider.Repositories(ctx); err == nil {
+		if publicOnly {
+			privateCard := ""
+			if card != nil && card.IsPrivate {
+				privateCard = card.Owner + "/" + card.Name
+			}
+			repos = slices.DeleteFunc(slices.Clone(repos), func(repo plugins.Repository) bool {
+				return repo.IsPrivate() || repo.Hidden != nil ||
+					(privateCard != "" && strings.EqualFold(repo.NameWithOwner, privateCard))
+			})
+		}
+		envelope["repositories"] = cd.normalize(repos)
+	}
+	if events, ok := provider.CachedEvents(); ok {
+		if publicOnly {
+			events = slices.DeleteFunc(slices.Clone(events), func(event plugins.Event) bool { return !event.Public })
+		}
+		envelope["events"] = cd.normalize(events)
+	}
 }
 
 // userToMap renders the User in upstream's data.user shape: scalar
@@ -312,18 +386,23 @@ func configToMap(c plugins.ComputedConfig) map[string]any {
 		"name":  c.Timezone.Name,
 		"error": errString(c.Timezone.Error),
 	}
+	dateLocale := map[string]any{
+		"name":  c.DateTimeLocale.Locale.Name(),
+		"error": errString(c.DateTimeLocale.Error),
+	}
 	return map[string]any{
-		"timezone":   tz,
-		"animations": c.Animations,
-		"display":    c.Display,
-		"base64":     c.Base64,
-		"debugFlags": c.DebugFlags,
+		"timezone":       tz,
+		"datetimeLocale": dateLocale,
+		"animations":     c.Animations,
+		"display":        c.Display,
+		"base64":         c.Base64,
+		"debugFlags":     c.DebugFlags,
 	}
 }
 
 func computedToMap(c plugins.Computed) map[string]any {
 	r := c.Repositories
-	return map[string]any{
+	out := map[string]any{
 		"commits": c.Commits,
 		"repositories": map[string]any{
 			"count":        r.Count,
@@ -339,6 +418,35 @@ func computedToMap(c plugins.Computed) map[string]any {
 		},
 		"licenses": licensesToMap(r.LicensePreference),
 	}
+	if r.UniqueWatchers != nil {
+		out["uniqueWatchers"] = repositoryLoginsToMap(r.UniqueWatchers)
+	}
+	if r.UniqueStargazers != nil {
+		out["uniqueStargazers"] = repositoryLoginsToMap(r.UniqueStargazers)
+	}
+	return out
+}
+
+// repositoryLoginsToMap renders the login lists of watchers or
+// stargazers: `complete` maps each repository to all of
+// its logins, `incomplete` maps each repository whose list stopped
+// early to {totalCount, logins} with the logins fetched, and `count`,
+// the number of distinct logins, is present only when every list is
+// complete.
+func repositoryLoginsToMap(r *plugins.RepositoryLogins) map[string]any {
+	incomplete := make(map[string]any, len(r.Incomplete))
+	for repo, partial := range r.Incomplete {
+		incomplete[repo] = map[string]any{"totalCount": partial.TotalCount, "logins": partial.Logins}
+	}
+	completeLists := make(map[string]any, len(r.Complete))
+	for repo, logins := range r.Complete {
+		completeLists[repo] = logins
+	}
+	out := map[string]any{"complete": completeLists, "incomplete": incomplete}
+	if count, complete := r.Unique(); complete {
+		out["count"] = count
+	}
+	return out
 }
 
 // licensesToMap renders upstream's computed.licenses: the most used
@@ -393,6 +501,8 @@ func (c *cycleDetector) normalize(v any) any {
 		return map[string]string{"error": x.Error()}
 	case config.Token:
 		return x.String()
+	case plugins.Publisher:
+		return c.normalize(x.Published())
 	}
 	rv := reflect.ValueOf(v)
 	return c.normalizeReflect(rv)
@@ -508,30 +618,46 @@ func (c *cycleDetector) normalizeStruct(rv reflect.Value) any {
 		if !f.IsExported() {
 			continue
 		}
-		name := jsonName(f)
+		name, omitEmpty := jsonField(f)
 		if name == "-" {
 			continue
 		}
 		val := rv.Field(i)
+		if omitEmpty && isEmptyValue(val) {
+			continue
+		}
 		out[name] = c.normalize(val.Interface())
 	}
 	return out
 }
 
-// jsonName resolves the JSON-side name for a struct field. We honor
-// the `json:"name"` tag when present, otherwise default to a
-// lowerCamelCase rendering of the Go field name.
-func jsonName(f reflect.StructField) string {
-	if tag := f.Tag.Get("json"); tag != "" {
-		// strip ",omitempty" etc.
-		for i := 0; i < len(tag); i++ {
-			if tag[i] == ',' {
-				return tag[:i]
-			}
-		}
-		return tag
+// jsonField resolves the JSON-side name for a struct field, and whether
+// its tag asks for the field to be left out when empty, reading
+// `json:"name,omitempty"` as encoding/json does. A tag without a name
+// leaves the lowerCamelCase rendering of the Go field name.
+func jsonField(f reflect.StructField) (string, bool) {
+	name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
+	if name == "" {
+		name = lowerFirst(f.Name)
 	}
-	return lowerFirst(f.Name)
+	return name, slices.Contains(strings.Split(options, ","), "omitempty")
+}
+
+// isEmptyValue reports whether v is empty in encoding/json's omitempty
+// sense: false, 0, a nil pointer or interface, or an array, map, slice
+// or string of length zero. A struct is never empty.
+func isEmptyValue(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return v.Len() == 0
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Interface, reflect.Pointer:
+		return v.IsZero()
+	}
+	return false
 }
 
 func lowerFirst(s string) string {

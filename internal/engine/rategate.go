@@ -59,18 +59,13 @@ func runRateGate(ctx context.Context, inputs map[string]any, deps Deps) error {
 	if mode == rateGuardOff {
 		return nil
 	}
-	if deps.REST == nil || deps.GraphQL == nil {
-		// Without both REST and GraphQL there is nothing the gate can
-		// meaningfully protect; skip rather than guess.
-		return nil
-	}
 	if isMockedOrNoToken(deps.REST.TokenKind()) {
 		// MOCKED_TOKEN / NOT_NEEDED runs must not call /rate_limit
 		// (FR-017 mocked guard would panic on a real host).
 		return nil
 	}
 
-	g := &rateGate{
+	gate := &rateGate{
 		rest:    deps.REST,
 		graphql: deps.GraphQL,
 		res:     githubapi.NewResources(),
@@ -78,7 +73,7 @@ func runRateGate(ctx context.Context, inputs map[string]any, deps Deps) error {
 		now:     time.Now,
 		sleep:   sleepCtx,
 	}
-	return g.run(ctx, mode)
+	return gate.run(ctx, mode)
 }
 
 // run performs the refresh-then-decide cycle.

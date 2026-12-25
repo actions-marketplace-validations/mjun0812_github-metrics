@@ -23,7 +23,7 @@ import (
 const Name = "contributors"
 
 // Plugin is the singleton registered with the global plugin registry.
-var Plugin plugins.Plugin = &contributorsPlugin{clone: cloneHistory}
+var Plugin plugins.Plugin = &contributorsPlugin{clone: cloneHistory, sleep: sleepContext}
 
 func init() {
 	plugins.Register(Plugin)
@@ -31,6 +31,9 @@ func init() {
 
 type contributorsPlugin struct {
 	clone cloneFunc
+	// sleep waits between /stats/contributors retries; tests replace it
+	// to skip the wait.
+	sleep func(ctx context.Context, d time.Duration)
 }
 
 func (p *contributorsPlugin) Name() string { return Name }
@@ -72,14 +75,11 @@ type Contributor struct {
 // modes continue to return Skipped — they have no meaningful single
 // base/head commit range.
 func (p *contributorsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	in := parseInputs(pc.Inputs)
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin disabled",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Mode:          plugins.AggregationMode(pc.Data),
 			Contributions: in.contributions,
 			List:          []Contributor{},
@@ -93,22 +93,20 @@ func (p *contributorsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 		mode := plugins.AggregationMode(pc.Data)
 		list := fallbackList(r, in.ignored)
 		statsPending := false
-		if pc.REST != nil {
-			loaded, status := fetchContributorStats(ctx, pc, r.Owner, r.Name, in.ignored)
-			switch status {
-			case statsStatusOK:
-				list = loaded
-			case statsStatusPending:
-				if fallback, ok := fetchContributorList(ctx, pc, r.Owner, r.Name, in.ignored); ok {
-					list = fallback
-				}
-				statsPending = true
-			case statsStatusFailed:
-				if fallback, ok := fetchContributorList(ctx, pc, r.Owner, r.Name, in.ignored); ok {
-					list = fallback
-				}
-				pc.Data.AppendError(fmt.Errorf("contributors: /stats/contributors unavailable for %s/%s (stats fetch failed)", r.Owner, r.Name))
+		loaded, status := p.fetchContributorStats(ctx, pc, r.Owner, r.Name, in.ignored)
+		switch status {
+		case statsStatusOK:
+			list = loaded
+		case statsStatusPending:
+			if fallback, ok := fetchContributorList(ctx, pc, r.Owner, r.Name, in.ignored); ok {
+				list = fallback
 			}
+			statsPending = true
+		case statsStatusFailed:
+			if fallback, ok := fetchContributorList(ctx, pc, r.Owner, r.Name, in.ignored); ok {
+				list = fallback
+			}
+			pc.Data.AppendError(fmt.Errorf("contributors: /stats/contributors unavailable for %s/%s (stats fetch failed)", r.Owner, r.Name))
 		}
 		var categories []Category
 		if slices.Contains(in.sections, "categories") &&
@@ -129,7 +127,7 @@ func (p *contributorsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 	}
 	reason, _ := plugins.RequireRepoMode(pc, Name)
 	if reason == "" {
-		reason = "plugin contributors is only supported in repository mode (current mode: user)"
+		reason = plugins.SkipReasonNotRepository
 	}
 	return &Result{
 		Skipped:       true,
@@ -176,9 +174,6 @@ type rawContributor struct {
 const contributorsMaxPages = 10
 
 func fetchContributorList(ctx context.Context, pc *plugins.PluginContext, owner, repo string, ignored map[string]struct{}) ([]Contributor, bool) {
-	if pc == nil || pc.REST == nil {
-		return nil, false
-	}
 	out := make([]Contributor, 0)
 	page := 1
 	morePages := false
@@ -237,10 +232,10 @@ type inputs struct {
 
 func parseInputs(raw map[string]any) inputs {
 	return inputs{
-		base:          readString(raw, "plugin_contributors_base", ""),
-		head:          readString(raw, "plugin_contributors_head", "master"),
+		base:          strings.TrimSpace(pluginutil.ReadStringDefault(raw, "plugin_contributors_base")),
+		head:          strings.TrimSpace(pluginutil.ReadStringDefault(raw, "plugin_contributors_head")),
 		contributions: pluginutil.ReadBool(raw, "plugin_contributors_contributions"),
-		sections:      readStringSlice(raw, "plugin_contributors_sections", []string{"contributors"}),
+		sections:      readSections(raw),
 		ignored:       pluginutil.ReadIgnoredUsers(raw, "plugin_contributors_ignored"),
 	}
 }
@@ -297,9 +292,8 @@ const statsPendingMaxAttempts = 5
 // of attempts without blocking the run for long.
 const statsPendingBackoff = 2 * time.Second
 
-// sleepFn is indirected so unit tests can drive the 202 retry loop
-// without real wall-clock delays. Production uses time.Sleep.
-var sleepFn = func(ctx context.Context, d time.Duration) {
+// sleepContext waits d, or until ctx is done.
+func sleepContext(ctx context.Context, d time.Duration) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -308,7 +302,7 @@ var sleepFn = func(ctx context.Context, d time.Duration) {
 	}
 }
 
-func fetchContributorStats(ctx context.Context, pc *plugins.PluginContext, owner, repo string, ignored map[string]struct{}) ([]Contributor, statsStatus) {
+func (p *contributorsPlugin) fetchContributorStats(ctx context.Context, pc *plugins.PluginContext, owner, repo string, ignored map[string]struct{}) ([]Contributor, statsStatus) {
 	path := fmt.Sprintf("/repos/%s/%s/stats/contributors", url.PathEscape(owner), url.PathEscape(repo))
 
 	var body []byte
@@ -328,7 +322,7 @@ func fetchContributorStats(ctx context.Context, pc *plugins.PluginContext, owner
 			if attempt >= statsPendingMaxAttempts-1 {
 				return nil, statsStatusPending
 			}
-			sleepFn(ctx, statsPendingBackoff)
+			p.sleep(ctx, statsPendingBackoff)
 			if ctx.Err() != nil {
 				return nil, statsStatusPending
 			}
@@ -377,19 +371,6 @@ func ignoredLogin(login string, ignored map[string]struct{}) bool {
 	return ok
 }
 
-func readString(in map[string]any, key, def string) string {
-	if in == nil {
-		return def
-	}
-	if v, ok := in[key]; ok {
-		s := strings.TrimSpace(fmt.Sprint(v))
-		if s != "" {
-			return s
-		}
-	}
-	return def
-}
-
 func defaultString(v, def string) string {
 	if strings.TrimSpace(v) == "" {
 		return def
@@ -397,44 +378,17 @@ func defaultString(v, def string) string {
 	return v
 }
 
-func readStringSlice(in map[string]any, key string, def []string) []string {
-	if in == nil {
-		return append([]string(nil), def...)
-	}
-	switch v := in[key].(type) {
-	case []string:
-		return cleanStrings(v, def)
-	case []any:
-		values := make([]string, 0, len(v))
-		for _, item := range v {
-			values = append(values, fmt.Sprint(item))
-		}
-		return cleanStrings(values, def)
-	case string:
-		return cleanStrings(strings.Split(v, ","), def)
-	default:
-		return append([]string(nil), def...)
-	}
-}
-
-func cleanStrings(values, def []string) []string {
-	out := make([]string, 0, len(values))
-	seen := map[string]struct{}{}
-	for _, v := range values {
-		for _, part := range strings.Split(v, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			if _, ok := seen[part]; ok {
-				continue
-			}
-			seen[part] = struct{}{}
-			out = append(out, part)
+// readSections reads plugin_contributors_sections without repeats, or
+// its metadata.yml default when it lists none.
+func readSections(in map[string]any) []string {
+	out := []string{}
+	for _, section := range pluginutil.ReadCSV(in, "plugin_contributors_sections") {
+		if !slices.Contains(out, section) {
+			out = append(out, section)
 		}
 	}
-	if len(out) == 0 && def != nil {
-		return append([]string(nil), def...)
+	if len(out) == 0 {
+		return pluginutil.DefaultCSV("plugin_contributors_sections")
 	}
 	return out
 }

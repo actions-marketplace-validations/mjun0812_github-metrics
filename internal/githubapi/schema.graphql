@@ -6,11 +6,12 @@
 # new query is a two-step process:
 #   1. extend this schema with the new type / field definitions
 #   2. write the .graphql operation under internal/githubapi/queries/
-#   3. run `make gen` to regenerate graphql_gen.go
+#   3. run `mise run gen` to regenerate graphql_gen.go
 #
 # Refreshing against a live GitHub schema is left as a follow-up (T035+;
 # `gh api graphql -F query=@introspection.graphql`).
 
+scalar BigInt
 scalar DateTime
 scalar URI
 
@@ -21,12 +22,20 @@ type Query {
   repositoryOwner(login: String!): RepositoryOwner
   rateLimit: RateLimit
   viewer: User
+  node(id: ID!): Node
+  nodes(ids: [ID!]!): [Node]!
+}
+
+interface Node {
+  id: ID!
 }
 
 type User implements RepositoryOwner {
   databaseId: Int
   id: ID!
   login: String!
+  # Whether the token belongs to this user.
+  isViewer: Boolean!
   name: String
   location: String
   createdAt: DateTime!
@@ -43,12 +52,13 @@ type User implements RepositoryOwner {
     orderBy: RepositoryOrder
   ): RepositoryConnection
   contributionsCollection(from: DateTime, to: DateTime): ContributionsCollection
-  starredRepositories(first: Int, orderBy: StarOrder): StarredRepositoryConnection
-  followers(first: Int): UserConnection
-  following(first: Int): UserConnection
-  # 429 Phase 1: watching connection. Only `totalCount` is read by the
-  # base partial; the full node list is left unfetched.
-  watching(first: Int): RepositoryConnection
+  starredRepositories(first: Int, after: String, orderBy: StarOrder): StarredRepositoryConnection
+  followers(first: Int, after: String): UserConnection
+  following(first: Int, after: String): UserConnection
+  # 429 Phase 1: watching connection. The base partial reads its
+  # totalCount; the repository paging lists its nodes to leave the
+  # owner's watches of their own repositories out of the watcher total.
+  watching(first: Int, after: String): RepositoryConnection
   issues(first: Int): IssueConnectionWithReactions
   issueComments(first: Int): IssueCommentConnection
   packages(first: Int): PackageConnection
@@ -121,15 +131,17 @@ type UserListConnection {
   nodes: [UserList!]
 }
 
-type UserList {
+type UserList implements Node {
+  id: ID!
   name: String!
   description: String
   isPrivate: Boolean!
-  items(first: Int): UserListItemsConnection
+  items(first: Int, after: String): UserListItemsConnection
 }
 
 type UserListItemsConnection {
   totalCount: Int!
+  pageInfo: PageInfo!
   nodes: [UserListItems!]
 }
 
@@ -139,6 +151,7 @@ union UserListItems = Repository
 
 type UserConnection {
   totalCount: Int!
+  pageInfo: PageInfo!
   nodes: [User!]
 }
 
@@ -153,6 +166,8 @@ enum StarOrderField {
 
 type StarredRepositoryConnection {
   totalCount: Int!
+  pageInfo: PageInfo!
+  nodes: [Repository!]
   edges: [StarredRepositoryEdge!]
 }
 
@@ -200,6 +215,12 @@ enum ReactionContent {
   EYES
 }
 
+enum SubscriptionState {
+  UNSUBSCRIBED
+  SUBSCRIBED
+  IGNORED
+}
+
 enum RepositoryAffiliation {
   OWNER
   COLLABORATOR
@@ -230,8 +251,9 @@ type RepositoryConnection {
   nodes: [Repository!]
 }
 
-type Repository {
+type Repository implements Node {
   databaseId: Int
+  fullDatabaseId: BigInt
   id: ID!
   name: String!
   nameWithOwner: String!
@@ -252,7 +274,10 @@ type Repository {
   updatedAt: DateTime
   stargazerCount: Int!
   forkCount: Int!
-  watchers: WatcherConnection
+  # Whether the token's owner watches / starred the repository.
+  viewerSubscription: SubscriptionState
+  viewerHasStarred: Boolean!
+  watchers(first: Int, after: String): WatcherConnection
   primaryLanguage: Language
   languages(first: Int): LanguageConnection
   licenseInfo: License
@@ -261,7 +286,7 @@ type Repository {
   issues(states: [IssueState!]): IssueConnection
   pullRequests(states: [PullRequestState!]): PullRequestConnection
   # 013: stargazers chart input
-  stargazers(first: Int, orderBy: StarOrder): StargazerConnection
+  stargazers(first: Int, after: String, orderBy: StarOrder): StargazerConnection
   # 429 Phase 2: repository-aggregate fields surfaced by upstream
   # base.repositories.ejs. diskUsage is reported in KB by GitHub
   # GraphQL. releases / packages expose only totalCount in this
@@ -385,6 +410,8 @@ type Language {
 
 type WatcherConnection {
   totalCount: Int!
+  pageInfo: PageInfo!
+  nodes: [User]
 }
 
 type PageInfo {
@@ -417,6 +444,7 @@ type Organization implements RepositoryOwner {
     orderBy: SponsorshipOrder
   ): SponsorshipConnection
   membersWithRole(first: Int, after: String): OrganizationMemberConnection
+  pinnedItems(first: Int, types: [PinnableItemType!]): PinnableItemConnection
   repositories(
     first: Int
     after: String
@@ -580,6 +608,7 @@ type Gist {
 
 type StargazerConnection {
   totalCount: Int!
+  pageInfo: PageInfo!
   edges: [StargazerEdge!]
 }
 

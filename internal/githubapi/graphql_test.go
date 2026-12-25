@@ -19,6 +19,7 @@ import (
 type graphqlMockTransport struct {
 	body       string
 	statusCode int
+	header     http.Header // answer headers besides Content-Type
 	captured   *http.Request
 }
 
@@ -32,7 +33,10 @@ func (g *graphqlMockTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if status == 0 {
 		status = http.StatusOK
 	}
-	h := http.Header{}
+	h := g.header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
 	h.Set("Content-Type", "application/json")
 	return &http.Response{
 		StatusCode:    status,
@@ -46,14 +50,14 @@ func (g *graphqlMockTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 func newGraphQLWithMock(t *testing.T, transport *graphqlMockTransport) *githubapi.GraphQL {
 	t.Helper()
-	g, err := githubapi.NewGraphQL(config.NewToken("ghp_test"), "", httpx.Options{
+	gql, err := githubapi.NewGraphQL(config.NewToken("ghp_test"), "", httpx.Options{
 		Transport:      transport,
 		DisableRetries: true,
 	})
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
-	return g
+	return gql
 }
 
 // TestGraphQL_User_SendsRequestHeaders checks the Authorization and Accept
@@ -121,10 +125,43 @@ func TestGraphQL_NotNeededTokenOmitsAuth(t *testing.T) {
 	}
 }
 
+// TestNewGraphQL_Endpoint checks /graphql is appended to the path of an
+// endpoint that does not end with it, as upstream's octokit does for
+// github_api_graphql, keeping any query string and fragment after it,
+// and an empty one gives DefaultGraphQLURL.
+func TestNewGraphQL_Endpoint(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                                      githubapi.DefaultGraphQLURL,
+		"https://api.github.com":                "https://api.github.com/graphql",
+		"https://api.github.com/":               "https://api.github.com/graphql",
+		"https://api.github.com/graphql":        "https://api.github.com/graphql",
+		"https://ghe.example/api":               "https://ghe.example/api/graphql",
+		"https://ghe.example/api/graphql/":      "https://ghe.example/api/graphql",
+		"https://ghe.example/api?foo=bar":       "https://ghe.example/api/graphql?foo=bar",
+		"https://ghe.example/api/?foo=bar":      "https://ghe.example/api/graphql?foo=bar",
+		"https://ghe.example?foo=bar":           "https://ghe.example/graphql?foo=bar",
+		"https://ghe.example/api#section":       "https://ghe.example/api/graphql#section",
+		"https://ghe.example/api?foo=bar#frag":  "https://ghe.example/api/graphql?foo=bar#frag",
+		"https://ghe.example/api/graphql?x=1":   "https://ghe.example/api/graphql?x=1",
+		"https://ghe.example/api/graphql/?x=1":  "https://ghe.example/api/graphql?x=1",
+		"https://ghe.example/api/graphql#frag":  "https://ghe.example/api/graphql#frag",
+		"https://ghe.example/api?next=/graphql": "https://ghe.example/api/graphql?next=/graphql",
+	} {
+		g, err := githubapi.NewGraphQL(config.NewToken("ghp_test"), in, httpx.Options{DisableRetries: true})
+		if err != nil {
+			t.Fatalf("NewGraphQL(%q): %v", in, err)
+		}
+		if got := g.BaseURL(); got != want {
+			t.Errorf("NewGraphQL(%q).BaseURL() = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestGraphQL_MockedTokenPanicsOnRealHost(t *testing.T) {
 	t.Parallel()
 
-	g, err := githubapi.NewGraphQL(
+	gql, err := githubapi.NewGraphQL(
 		config.NewToken("MOCKED_TOKEN"),
 		"https://api.github.com/graphql",
 		httpx.Options{DisableRetries: true},
@@ -137,7 +174,7 @@ func TestGraphQL_MockedTokenPanicsOnRealHost(t *testing.T) {
 			t.Fatalf("expected panic for MOCKED_TOKEN hitting real GraphQL host")
 		}
 	}()
-	_, _ = g.User(context.Background(), "octocat")
+	_, _ = gql.User(context.Background(), "octocat")
 }
 
 // TestGraphQL_EmptyDataNullReturnsError guards #732: GitHub's secondary

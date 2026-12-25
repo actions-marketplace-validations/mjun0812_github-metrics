@@ -1,5 +1,5 @@
 // Package habits owns the M4 "habits" plugin. It derives "when do
-// you commit" stats from the user's recent events feed. The full
+// you commit" stats from the account's recent events feed. The full
 // upstream behavior also analyzes commit diffs (lines / indent /
 // chars per line) — the M4 MVP wires the day/hour histograms from
 // PushEvents only, and exposes the input surface for the diff-based
@@ -8,9 +8,7 @@ package habits
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -49,6 +47,8 @@ type Result struct {
 	Linguist      HabitLinguist `json:"linguist"`
 	From          int           `json:"from"`
 	Trim          bool          `json:"trim"`
+	// pushTimes holds when each push Charts counts was made.
+	pushTimes []time.Time
 }
 
 // IsSkipped lets the classic dispatcher detect the skipped path.
@@ -87,52 +87,12 @@ type LanguageShare struct {
 	Share float64 `json:"share"`
 }
 
-type rawEvent struct {
-	Type      string       `json:"type"`
-	CreatedAt time.Time    `json:"created_at"`
-	Repo      rawEventRepo `json:"repo"`
-	Payload   rawEventLoad `json:"payload"`
-}
-
-type rawEventRepo struct {
-	Name string `json:"name"`
-}
-
-type rawEventLoad struct {
-	Commits []rawEventCommit `json:"commits"`
-	Before  string           `json:"before"`
-	Head    string           `json:"head"`
-}
-
-func (p rawEventLoad) commitSHAs() []string {
-	out := make([]string, 0, len(p.Commits))
-	for _, c := range p.Commits {
-		if c.SHA != "" {
-			out = append(out, c.SHA)
-		}
-	}
-	return out
-}
-
-type rawEventCommit struct {
-	SHA string `json:"sha"`
-}
-
-type rawCommitFile struct {
-	Filename  string `json:"filename"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-}
-
-// Run pages /users/{login}/events looking for PushEvent activity, then
+// Run pages the account's events feed looking for PushEvent activity, then
 // bins each event into the 24-hour and 7-day histograms. Returns
 // Skipped when no events surface so the partial stays out of the SVG.
 func (p *habitsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
-	factsEnabled := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_habits_facts", true)
-	chartsEnabled := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_habits_charts", true)
+	factsEnabled := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_habits_facts")
+	chartsEnabled := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_habits_charts")
 	skipped := func(reason string) *Result {
 		return &Result{
 			Skipped:       true,
@@ -142,25 +102,21 @@ func (p *habitsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 		}
 	}
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
-		return skipped("plugin disabled"), nil
+		return skipped(plugins.SkipReasonDisabled), nil
 	}
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		return skipped(reason), nil
 	}
-	if pc.REST == nil {
-		return skipped("REST client unavailable"), nil
-	}
-	login := pluginutil.LoginFromInputs(pc.Inputs)
-	if login == "" {
+	if pluginutil.LoginFromInputs(pc.Inputs) == "" {
 		return skipped("no login"), nil
 	}
-	from := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_from", 200)
-	days := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_days", 14)
+	from := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_from")
+	days := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_days")
 	trim := pluginutil.ReadBool(pc.Inputs, "plugin_habits_trim")
-	langLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_languages_limit", 8)
+	langLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_habits_languages_limit")
 	langThreshold := readPercent(pc.Inputs, "plugin_habits_languages_threshold")
 
-	events, err := fetchPushEvents(ctx, pc, login, from)
+	events, err := pushEvents(ctx, pc, from)
 	if err != nil {
 		// Treat REST failure as Skipped rather than retryable per
 		// contract §2 "Skipped=true, SkippedReason='no recent commits'"
@@ -170,27 +126,22 @@ func (p *habitsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 		return skipped("events fetch failed"), nil
 	}
 	skippedRepos := pluginutil.ReadSkippedRepos(pc.Inputs, "plugin_habits_skipped")
-	events = slices.DeleteFunc(events, func(e rawEvent) bool {
-		return pluginutil.RepoInSet(e.Repo.Name, skippedRepos)
+	events = slices.DeleteFunc(events, func(e plugins.Event) bool {
+		return skippedRepos.HasEvent(e.Repo)
 	})
 	if len(events) == 0 {
 		return skipped("no recent commits"), nil
 	}
 
-	cutoff := time.Now().UTC().AddDate(0, 0, -days)
-	var charts HabitCharts
+	cutoff := pc.Now().UTC().AddDate(0, 0, -days)
+	pushTimes := make([]time.Time, 0, len(events))
 	commitsInWindow := 0
-	windowEvents := make([]rawEvent, 0, len(events))
+	windowEvents := make([]plugins.Event, 0, len(events))
 	for _, e := range events {
 		if e.CreatedAt.IsZero() {
 			continue
 		}
-		hour := e.CreatedAt.UTC().Hour()
-		// time.Weekday: Sunday=0 ... Saturday=6, matching upstream's
-		// getDay() indexing and partial.go's Sun-first dayNames.
-		wd := int(e.CreatedAt.UTC().Weekday())
-		charts.Hours[hour]++
-		charts.Days[wd]++
+		pushTimes = append(pushTimes, e.CreatedAt)
 		if e.CreatedAt.After(cutoff) {
 			commitsInWindow++
 			windowEvents = append(windowEvents, e)
@@ -214,16 +165,33 @@ func (p *habitsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 		linguist = computeLinguist(ctx, pc, windowEvents, langLimit, langThreshold)
 	}
 
-	return &Result{
+	result := &Result{
 		Days:          days,
 		FactsEnabled:  factsEnabled,
 		ChartsEnabled: chartsEnabled,
 		Facts:         facts,
-		Charts:        charts,
 		Linguist:      linguist,
 		From:          from,
 		Trim:          trim,
-	}, nil
+		pushTimes:     pushTimes,
+	}
+	result.ApplyTimezone(plugins.TimezoneOf(pc.Data))
+	return result, nil
+}
+
+// ApplyTimezone implements plugins.TimezoneBound: it fills Charts with
+// the pushes counted by their hour and weekday in location, as upstream
+// shifts created_at by data.config.timezone.offset.
+func (r *Result) ApplyTimezone(location *time.Location) {
+	var charts HabitCharts
+	for _, pushed := range r.pushTimes {
+		local := pushed.In(location)
+		charts.Hours[local.Hour()]++
+		// time.Weekday: Sunday=0 ... Saturday=6, matching upstream's
+		// getDay() indexing.
+		charts.Days[int(local.Weekday())]++
+	}
+	r.Charts = charts
 }
 
 // computeLinguist walks the files changed by the supplied in-window
@@ -239,9 +207,9 @@ func (p *habitsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any,
 //
 // Per-commit fetch failures are best-effort: a single miss is recorded on
 // Data.Errors and skipped rather than aborting the whole walk.
-func computeLinguist(ctx context.Context, pc *plugins.PluginContext, events []rawEvent, limit int, threshold float64) HabitLinguist {
+func computeLinguist(ctx context.Context, pc *plugins.PluginContext, events []plugins.Event, limit int, threshold float64) HabitLinguist {
 	totals := map[string]int{}
-	accumulate := func(files []rawCommitFile) {
+	accumulate := func(files []plugins.ChangedFile) {
 		for _, f := range files {
 			lang := enry.GetLanguage(f.Filename, nil)
 			if lang == "" {
@@ -256,23 +224,25 @@ func computeLinguist(ctx context.Context, pc *plugins.PluginContext, events []ra
 	}
 
 	for _, e := range events {
-		if e.Repo.Name == "" {
+		if e.Repo.Name == "" && e.Repo.Hidden == nil {
 			continue
 		}
-		if shas := e.Payload.commitSHAs(); len(shas) > 0 {
+		// e.FetchError words the fetch errors of a hidden repository
+		// without its name, its ID or its commits.
+		if shas := e.CommitSHAs; len(shas) > 0 {
 			for _, sha := range shas {
-				files, err := fetchCommitFiles(ctx, pc, e.Repo.Name, sha)
+				files, err := pc.Provider.CommitFiles(ctx, e.Repo, sha)
 				if err != nil {
-					pc.Data.AppendError(fmt.Errorf("habits: commit %s/%s: %w", e.Repo.Name, sha, err))
+					pc.Data.AppendError(e.FetchError(fmt.Errorf("habits: commit %s/%s: %w", e.Repo.Label(), sha, err)))
 					continue
 				}
 				accumulate(files)
 			}
 			continue
 		}
-		files, err := fetchPushFiles(ctx, pc, e.Repo.Name, e.Payload.Before, e.Payload.Head)
+		files, _, err := pc.Provider.PushFiles(ctx, e)
 		if err != nil {
-			pc.Data.AppendError(fmt.Errorf("habits: push %s: %w", e.Repo.Name, err))
+			pc.Data.AppendError(e.FetchError(fmt.Errorf("habits: push %s: %w", e.Repo.Label(), err)))
 			continue
 		}
 		accumulate(files)
@@ -318,110 +288,21 @@ func computeLinguist(ctx context.Context, pc *plugins.PluginContext, events []ra
 	return HabitLinguist{Available: true, Ordered: ordered}
 }
 
-func fetchPushEvents(ctx context.Context, pc *plugins.PluginContext, login string, limit int) ([]rawEvent, error) {
-	const perPage = 100
+// pushEvents returns the PushEvents among the first limit events of the
+// account's events feed (plugins.Provider.Events), as upstream. limit
+// defaults to 100. The charts read every one of them, so a feed that
+// failed before limit events is an error.
+func pushEvents(ctx context.Context, pc *plugins.PluginContext, limit int) ([]plugins.Event, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 300 {
-		limit = 300
-	}
-	maxPages := (limit + perPage - 1) / perPage
-	out := make([]rawEvent, 0, limit)
-	for page := 1; page <= maxPages && len(out) < limit; page++ {
-		path := fmt.Sprintf("/users/%s/events?per_page=%d&page=%d",
-			url.PathEscape(login), perPage, page)
-		body, resp, err := pc.REST.Get(ctx, path, nil)
-		if err != nil {
-			return nil, err
-		}
-		if resp == nil {
-			return nil, fmt.Errorf("habits: nil response")
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("habits: status %d", resp.StatusCode)
-		}
-		var batch []rawEvent
-		if err := json.Unmarshal(body, &batch); err != nil {
-			return nil, fmt.Errorf("habits: decode: %w", err)
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for _, e := range batch {
-			if e.Type == "PushEvent" {
-				out = append(out, e)
-				if len(out) >= limit {
-					break
-				}
-			}
-		}
-		if len(batch) < perPage {
-			break
-		}
-	}
-	return out, nil
-}
-
-// rawCommit is the subset of /repos/{repo}/commits/{sha} we consume.
-type rawCommit struct {
-	Files []rawCommitFile `json:"files"`
-}
-
-// rawCompare is the subset of the /compare response we consume.
-type rawCompare struct {
-	Files []rawCommitFile `json:"files"`
-}
-
-// fetchCommitFiles loads the per-file change list for a single commit.
-func fetchCommitFiles(ctx context.Context, pc *plugins.PluginContext, repo, sha string) ([]rawCommitFile, error) {
-	path := fmt.Sprintf("/repos/%s/commits/%s", repo, sha)
-	body, resp, err := pc.REST.Get(ctx, path, nil)
+	events, err := pc.Provider.Events(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, fmt.Errorf("habits: nil response")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("habits: status %d", resp.StatusCode)
-	}
-	var c rawCommit
-	if err := json.Unmarshal(body, &c); err != nil {
-		return nil, fmt.Errorf("habits: decode commit: %w", err)
-	}
-	return c.Files, nil
-}
-
-// fetchPushFiles resolves the files changed by a push via the compare API
-// (/repos/{repo}/compare/{before}...{head}), which aggregates the
-// additions/deletions across the pushed range without depending on
-// payload.commits (which GitHub frequently omits from the events feed).
-// New-branch pushes carry an all-zero `before`, so fall back to the head
-// commit alone. Mirrors languages.recent's fetchPushFiles.
-func fetchPushFiles(ctx context.Context, pc *plugins.PluginContext, repo, before, head string) ([]rawCommitFile, error) {
-	if head == "" {
-		return nil, nil
-	}
-	if pluginutil.IsZeroSHA(before) {
-		return fetchCommitFiles(ctx, pc, repo, head)
-	}
-	path := fmt.Sprintf("/repos/%s/compare/%s...%s", repo, before, head)
-	body, resp, err := pc.REST.Get(ctx, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, fmt.Errorf("habits: nil response")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("habits: status %d", resp.StatusCode)
-	}
-	var c rawCompare
-	if err := json.Unmarshal(body, &c); err != nil {
-		return nil, fmt.Errorf("habits: decode compare: %w", err)
-	}
-	return c.Files, nil
+	return slices.DeleteFunc(slices.Clone(events), func(e plugins.Event) bool {
+		return e.Type != plugins.EventTypePush
+	}), nil
 }
 
 // readPercent parses a "N%" string input into a 0..1 fraction, mirroring

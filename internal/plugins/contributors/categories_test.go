@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 
@@ -36,7 +37,7 @@ func (c *recordingClone) clone(ctx context.Context, dst, url string) (*gogit.Rep
 	return contributors.CloneHistory(ctx, dst, c.src)
 }
 
-func runCategories(t *testing.T, c *recordingClone, inputs map[string]any) (*contributors.Result, *plugins.Data) {
+func runCategories(t *testing.T, clone *recordingClone, inputs map[string]any) (*contributors.Result, *plugins.Data) {
 	t.Helper()
 	rest := mocks.NewRESTMux(t)
 	rest.OnBody("/repos/octocat/hello-world/stats/contributors", http.StatusOK, `[
@@ -52,7 +53,7 @@ func runCategories(t *testing.T, c *recordingClone, inputs map[string]any) (*con
 		in[k] = v
 	}
 	pc := mocks.NewPluginContext(t, mocks.WithREST(rest), mocks.WithData(data), mocks.WithInputs(in))
-	out, err := contributors.NewPluginWithClone(c.clone).Run(context.Background(), pc)
+	out, err := contributors.NewPluginWithClone(clone.clone).Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -117,6 +118,9 @@ func TestRun_CategoriesNotRequestedSkipsClone(t *testing.T) {
 			t.Parallel()
 			c := &recordingClone{err: errors.New("must not clone")}
 			r, data := runCategories(t, c, inputs)
+			if len(inputs) == 0 && !slices.Equal(r.Sections, []string{"contributors"}) {
+				t.Errorf("default sections = %v, want contributors only", r.Sections)
+			}
 			if len(c.urls) != 0 {
 				t.Errorf("cloned %v", c.urls)
 			}
@@ -166,7 +170,7 @@ func partialFor(t *testing.T, r *contributors.Result) (string, int) {
 	t.Helper()
 	d := plugins.NewData()
 	d.SetPlugin(contributors.Name, r)
-	got, h, err := contributors.Partial(context.Background(), &templates.PartialContext{Data: d})
+	got, h, err := contributors.Partial(context.Background(), &templates.PartialContext{Data: d, Now: time.Now})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}

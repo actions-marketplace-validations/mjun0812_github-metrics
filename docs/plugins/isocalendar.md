@@ -8,15 +8,15 @@ This plugin displays an isometric view of a user commit calendar along with a fe
 
 ![isocalendar sample](../examples/plugin-isocalendar.svg)
 
-> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `make docs-examples`.
+> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `mise run docs-examples`.
 
 <!-- AUTOGEN_START: config-table -->
 ## Configuration (inputs)
 
 | Input | Description | Default | Required | Type |
 | ----- | ----------- | ------- | -------- | ---- |
-| `plugin_isocalendar` | Enable isocalendar plugin | `no` | no | boolean |
-| `plugin_isocalendar_duration` | Time range | `half-year` | no | string |
+| <a id="plugin_isocalendar"></a>`plugin_isocalendar` | Enable isocalendar plugin | `no` | no | boolean |
+| <a id="plugin_isocalendar_duration"></a>`plugin_isocalendar_duration` | Time range<br><br>- `half-year`: 180 days<br>- `full-year`: 1 year | `half-year` | no | string (values: `half-year`, `full-year`) |
 <!-- AUTOGEN_END: config-table -->
 
 <!-- AUTOGEN_START: usage-snippet -->
@@ -25,7 +25,7 @@ This plugin displays an isometric view of a user commit calendar along with a fe
 ### GitHub Action
 
 ```yaml
-- uses: mjun0812/github-metrics@v5
+- uses: mjun0812/github-metrics@v6
   with:
     user: <your-login>
     token: ${{ secrets.METRICS_TOKEN }}

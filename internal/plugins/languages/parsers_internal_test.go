@@ -28,59 +28,66 @@ func TestParseThreshold(t *testing.T) {
 	}
 }
 
-func TestParseDurationLoose(t *testing.T) {
+func TestSplitPair(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name string
-		in   any
-		want time.Duration
-		ok   bool
+		in                  string
+		wantLeft, wantRight string
+		wantOK              bool
 	}{
-		{"time.Duration", 5 * time.Second, 5 * time.Second, true},
-		{"int seconds", 30, 30 * time.Second, true},
-		{"float64 seconds", 7.5, 7500 * time.Millisecond, true},
-		{"string 30s", "30s", 30 * time.Second, true},
-		{"string 5min translates to 5m", "5min", 5 * time.Minute, true},
-		{"string 7.5min translates to 7m30s", "7.5min", 7*time.Minute + 30*time.Second, true},
-		{"string trimmed", "  30s  ", 30 * time.Second, true},
-		{"string unparsable", "garbage", 0, false},
-		{"nil", nil, 0, false},
-		{"unsupported bool", true, 0, false},
+		{"a:b", "a", "b", true},
+		{"a : b", "a", "b", true},
+		{"a::b", "a", ":b", true},
+		{":b", "", "", false},
+		{"a:", "", "", false},
+		{"no-sep", "", "", false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.in, func(t *testing.T) {
 			t.Parallel()
-			got, ok := parseDurationLoose(tc.in)
-			if got != tc.want || ok != tc.ok {
-				t.Errorf("parseDurationLoose(%v) = (%v, %v), want (%v, %v)",
-					tc.in, got, ok, tc.want, tc.ok)
+			l, r, ok := splitPair(tc.in, ":")
+			if l != tc.wantLeft || r != tc.wantRight || ok != tc.wantOK {
+				t.Errorf("splitPair(%q, %q) = (%q, %q, %v), want (%q, %q, %v)",
+					tc.in, ":", l, r, ok, tc.wantLeft, tc.wantRight, tc.wantOK)
 			}
 		})
 	}
 }
 
-func TestSplitPair(t *testing.T) {
+// The analysis timeouts are minutes, or a duration with a unit; a value
+// that is not a number keeps the default. Limits are applied by the
+// action before the plugin runs (internal/action/bounds.go).
+func TestParseIndepthInputs_Timeouts(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		in, sep             string
-		wantLeft, wantRight string
-		wantOK              bool
+	const (
+		defTotal = 15 * time.Minute
+		defRepo  = 7*time.Minute + 30*time.Second
+	)
+	for _, tc := range []struct {
+		name            string
+		total, repo     any
+		wantTotal, want time.Duration
 	}{
-		{"a:b", ":", "a", "b", true},
-		{"a : b", ":", "a", "b", true},
-		{"a::b", ":", "a", ":b", true},
-		{":b", ":", "", "", false},
-		{"a:", ":", "", "", false},
-		{"no-sep", ":", "", "", false},
-		{"k -> v", " -> ", "k", "v", true}, // multi-char separator
-	}
-	for _, tc := range cases {
-		t.Run(tc.in+"|"+tc.sep, func(t *testing.T) {
+		{"unset", nil, nil, defTotal, defRepo},
+		{"action strings", "60", "10", 60 * time.Minute, 10 * time.Minute},
+		{"numbers", 30, 2.5, 30 * time.Minute, 2*time.Minute + 30*time.Second},
+		{"unit strings", "1h", "90s", time.Hour, 90 * time.Second},
+		{"zero", "0", "0", 0, 0},
+		{"not a number", "soon", "NaN", defTotal, defRepo},
+		{"empty", "", "", defTotal, defRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			l, r, ok := splitPair(tc.in, tc.sep)
-			if l != tc.wantLeft || r != tc.wantRight || ok != tc.wantOK {
-				t.Errorf("splitPair(%q, %q) = (%q, %q, %v), want (%q, %q, %v)",
-					tc.in, tc.sep, l, r, ok, tc.wantLeft, tc.wantRight, tc.wantOK)
+			in := map[string]any{}
+			if tc.total != nil {
+				in["plugin_languages_analysis_timeout"] = tc.total
+			}
+			if tc.repo != nil {
+				in["plugin_languages_analysis_timeout_repositories"] = tc.repo
+			}
+			got := parseIndepthInputs(in)
+			if got.timeoutTotal != tc.wantTotal || got.timeoutRepo != tc.want {
+				t.Errorf("total/repository = %v/%v, want %v/%v", got.timeoutTotal, got.timeoutRepo, tc.wantTotal, tc.want)
 			}
 		})
 	}

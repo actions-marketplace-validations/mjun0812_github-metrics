@@ -1,6 +1,6 @@
 <!--header-->
 <table>
-  <tr><td colspan="2"><a href="/README.md#-plugins">← Back to plugins index</a></td></tr>
+  <tr><td colspan="2"><a href="/README.md#plugins">← Back to plugins index</a></td></tr>
   <tr><th colspan="2"><h3>💫 Star lists</h3></th></tr>
   <tr><td colspan="2" align="center"><p>This plugin displays star lists.</p>
 </td></tr>
@@ -9,7 +9,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 </td></tr>
   <tr>
     <th rowspan="3">Supported features<br><sub><a href="metadata.yml">→ Full specification</a></sub></th>
-    <td><a href="/source/templates/classic/README.md"><code>📗 Classic template</code></a></td>
+    <td><a href="/assets/templates/classic/README.md"><code>📗 Classic template</code></a></td>
   </tr>
   <tr>
     <td><code>👤 Users</code></td>
@@ -113,7 +113,8 @@ All product and company names are trademarks™ or registered® trademarks of th
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
-    <td nowrap="nowrap"><b>type:</b> <code>string</code>
+    <td nowrap="nowrap"><b>type:</b> <code>array</code>
+<i>(comma-separated)</i>
 <br></td>
   </tr>
   <tr>
@@ -142,7 +143,7 @@ All product and company names are trademarks™ or registered® trademarks of th
     <td nowrap="nowrap"><h4><code>plugin_starlists_only</code></h4></td>
     <td rowspan="2"><p>Showcased star lists</p>
 <p>Case and emojis insensitive.</p>
-<p>Equivalent to <a href="/source/plugins/starlists/README.md#plugin_starlists_ignored"><code>plugin_starlists_ignored</code></a> with all star lists except the ones listed in this option</p>
+<p>Equivalent to <a href="/docs/plugins/starlists.md#plugin_starlists_ignored"><code>plugin_starlists_ignored</code></a> with all star lists except the ones listed in this option</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -158,7 +159,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 <!--examples-->
 ```yaml
 name: Featured star list
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.starlists.svg
   token: NOT_NEEDED
@@ -168,9 +169,10 @@ with:
   plugin_starlists_only: TC39
 
 ```
+
 ```yaml
 name: Featured star list languages
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.starlists.languages.svg
   token: NOT_NEEDED

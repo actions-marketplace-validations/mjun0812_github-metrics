@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mjun0812/github-metrics/internal/locale"
+	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
 	"github.com/mjun0812/github-metrics/internal/templates/classic/partials"
@@ -20,12 +22,6 @@ func init() {
 // starOcticon is the upstream `<%- octicon "star" %>` 16x16 path used
 // in the stargazers section header (EJS line 4).
 const starOcticon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill-rule="evenodd" d="M8 .25a.75.75 0 01.673.418l1.882 3.815 4.21.612a.75.75 0 01.416 1.279l-3.046 2.97.719 4.192a.75.75 0 01-1.088.791L8 12.347l-3.766 1.98a.75.75 0 01-1.088-.79l.72-4.194L.818 6.374a.75.75 0 01.416-1.28l4.21-.611L7.327.668A.75.75 0 018 .25zm0 2.445L6.615 5.5a.75.75 0 01-.564.41l-3.097.45 2.24 2.184a.75.75 0 01.216.664l-.528 3.084 2.769-1.456a.75.75 0 01.698 0l2.77 1.456-.53-3.084a.75.75 0 01.216-.664l2.24-2.183-3.096-.45a.75.75 0 01-.564-.41L8 2.694v.001z"></path></svg>`
-
-// upstreamMonths mirrors `plugins.stargazers.months` in
-// `source/plugins/stargazers/index.mjs:64`. Indexed 1..12 (slot 0 unused)
-// so the month captions rendered under the chart bars match upstream
-// byte-for-byte (`Apr.` not `Apr`, `May` not `May.`, full `June`/`July`).
-var upstreamMonths = [13]string{"", "Jan.", "Feb.", "Mar.", "Apr.", "May", "June", "July", "Aug.", "Sep.", "Oct.", "Nov.", "Dec."}
 
 // Native-SVG layout metrics for the classic two-column / graph section.
 const (
@@ -59,16 +55,13 @@ func bgLevel(p float64) int {
 // nested `<svg>`. The star-octicon section header sits above either:
 //
 //   - classic: two side-by-side `.chart-bars` columns rendered as native
-//     `<rect>` bars ("Total stargazers" cumulative + "New stargazers per
-//     day" increments), each bar carrying the day-of-month tick and, on
-//     month boundaries, a month caption; or
+//     `<rect>` bars for cumulative totals and new stars. Short windows
+//     show daily bars and month captions. Longer windows thin the ticks
+//     and group consecutive days when daily bars no longer fit; or
 //   - graph: two stacked native line/area charts (`stargazers-graph`).
 //
 // Returns the markup and the pixel height it consumes.
 func Partial(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -90,11 +83,12 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	body.WriteString(header)
 
 	height := hh
+	dateLocale := plugins.DateTimeLocaleOf(pc.Data)
 	if hasChart {
 		if r.Charts.Type == chartsTypeGraph {
-			height = writeGraphSection(&body, series, hh)
+			height = writeGraphSection(&body, series, dateLocale, hh)
 		} else {
-			height = writeClassicSection(&body, series, hh)
+			height = writeClassicSection(&body, series, dateLocale, hh)
 		}
 	}
 	if hasWorldmap {
@@ -103,55 +97,120 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	return chrome.WrapSection("stargazers", int(height), body.String()), int(height), nil
 }
 
+// dropFirstCaption reports whether the first bar's month caption would
+// overlap the next one, which happens when the chart starts a few days
+// before a month boundary. The later caption names the month most of the
+// chart shows, so it is the one kept.
+func dropFirstCaption(bars []chrome.VBar, span float64) bool {
+	if len(bars) == 0 || bars[0].Caption == "" {
+		return false
+	}
+	for idx := 1; idx < len(bars); idx++ {
+		if bars[idx].Caption != "" {
+			room := float64(idx) * span
+			return room < (chrome.VBarTextWidth(bars[0].Caption)+chrome.VBarTextWidth(bars[idx].Caption))/2
+		}
+	}
+	return false
+}
+
 // writeClassicSection lays the two chart-bars columns out side by side
 // starting at y=top and returns the total section height (including the
 // bottom margin). Column values are normalised independently, matching
 // upstream's `(value-min)/(max-min)` ramp.
-func writeClassicSection(b *strings.Builder, series []ChartPoint, top float64) float64 {
-	totals, news := chartValues(series)
+func writeClassicSection(b *strings.Builder, series []ChartPoint, dateLocale locale.DateTime, top float64) float64 {
+	colW := float64(chrome.CardWidth) / chartColumns
+	innerW := colW - 2*chartColumnPad
+	// A bar needs less space than a two-digit day tick.
+	dense := len(series) > int(innerW/chrome.VBarLabelPitch)
+	incrementTitle := "New stargazers per day"
+	dateRange := ""
+	if dense {
+		dateRange = dateLocale.Medium(series[0].Date.UTC()) + " – " + dateLocale.Medium(series[len(series)-1].Date.UTC())
+	}
+	if capacity := int(innerW / chrome.VBarMinPitch); len(series) > capacity {
+		series = groupClassicDays(series, capacity)
+		incrementTitle = "New stargazers per period"
+	}
 
+	totals, news := chartValues(series)
 	prevTotal := 0
-	totalLabel := func(_, cur int) string {
+	totalBars := buildColumnBars(totals, func(cur int) string {
 		if cur == prevTotal {
 			return ""
 		}
 		prevTotal = cur
 		return partials.FormatCount(int64(cur))
-	}
-	incLabel := func(_, cur int) string {
+	})
+	newBars := buildColumnBars(news, func(cur int) string {
 		if cur == 0 {
 			return ""
 		}
 		return "+" + partials.FormatCount(int64(cur))
+	})
+
+	last := len(series) - 1
+	for idx, point := range series {
+		date := point.Date.UTC()
+		label, caption := "", ""
+		if dense {
+			// Space four ticks across the full window, including both end bars.
+			if idx == 0 || idx == last/3 || idx == 2*last/3 || idx == last {
+				label, caption = dateLocale.MonthDay(date), strconv.Itoa(date.Year())
+			}
+		} else {
+			label = strconv.Itoa(date.Day())
+			if idx == 0 || date.Day() == 1 {
+				caption = dateLocale.MonthAbbreviated(date.Month())
+			}
+		}
+		totalBars[idx].Label, newBars[idx].Label = label, label
+		totalBars[idx].Caption, newBars[idx].Caption = caption, caption
+	}
+	if !dense && dropFirstCaption(totalBars, innerW/float64(len(series))) {
+		totalBars[0].Caption, newBars[0].Caption = "", ""
 	}
 
-	colW := float64(chrome.CardWidth) / chartColumns
-	innerW := colW - 2*chartColumnPad
-
 	subMk0, subH := chrome.SVGSubHeader(colW*0.5, top, innerW, "Total stargazers")
-	subMk1, _ := chrome.SVGSubHeader(colW*1.5, top, innerW, "New stargazers per day")
+	subMk1, _ := chrome.SVGSubHeader(colW*1.5, top, innerW, incrementTitle)
 	b.WriteString(subMk0)
 	b.WriteString(subMk1)
 
 	barsTop := top + subH
-	bars0, h0 := chrome.SVGVBars(chartColumnPad, barsTop, innerW, buildColumnBars(series, totals, totalLabel))
-	bars1, h1 := chrome.SVGVBars(colW+chartColumnPad, barsTop, innerW, buildColumnBars(series, news, incLabel))
+	bars0, h0 := chrome.SVGVBars(chartColumnPad, barsTop, innerW, totalBars)
+	bars1, h1 := chrome.SVGVBars(colW+chartColumnPad, barsTop, innerW, newBars)
 	b.WriteString(bars0)
 	b.WriteString(bars1)
 
-	barsH := h0
-	if h1 > barsH {
-		barsH = h1
+	bottom := barsTop + max(h0, h1)
+	if dense {
+		bottom += 16
+		b.WriteString(chrome.SVGText(colW, bottom, dateRange, chrome.SVGTextOpts{
+			Size: 10, Fill: "#666666", Anchor: "middle",
+		}))
 	}
-	return top + subH + barsH + chartMarginBottom
+	return bottom + chartMarginBottom
 }
 
-// buildColumnBars converts a value series into vertical bars, normalising
-// heights within [min,max] (upstream's per-column ramp) and captioning
-// the first bar plus every month boundary (day == 1) with the month name.
-// valueFn picks the per-bar label text so the Total and Increments
-// columns can use different display rules without forking the loop.
-func buildColumnBars(series []ChartPoint, values []int, valueFn func(i, cur int) string) []chrome.VBar {
+// groupClassicDays divides the full window into near-equal consecutive
+// periods. Each bar uses the closing total and sums the new stars in its period.
+func groupClassicDays(series []ChartPoint, count int) []ChartPoint {
+	groups := make([]ChartPoint, count)
+	for idx := range groups {
+		start := idx * len(series) / count
+		end := (idx + 1) * len(series) / count
+		group := series[end-1]
+		group.New = 0
+		for _, point := range series[start:end] {
+			group.New += point.New
+		}
+		groups[idx] = group
+	}
+	return groups
+}
+
+// buildColumnBars scales bar heights and colors to the column's own range.
+func buildColumnBars(values []int, valueFn func(int) string) []chrome.VBar {
 	minV, maxV := values[0], values[0]
 	for _, v := range values[1:] {
 		if v < minV {
@@ -166,21 +225,13 @@ func buildColumnBars(series []ChartPoint, values []int, valueFn func(i, cur int)
 		denom = 1
 	}
 
-	bars := make([]chrome.VBar, len(series))
-	for i, pt := range series {
-		v := values[i]
-		share := 0.05 + 0.95*float64(v-minV)/float64(denom)
-		day := pt.Date.UTC().Day()
-		caption := ""
-		if i == 0 || day == 1 {
-			caption = upstreamMonths[int(pt.Date.UTC().Month())]
-		}
-		bars[i] = chrome.VBar{
-			Value:   valueFn(i, v),
-			Label:   strconv.Itoa(day),
-			Caption: caption,
-			Share:   share,
-			Level:   bgLevel(share),
+	bars := make([]chrome.VBar, len(values))
+	for idx, value := range values {
+		share := 0.05 + 0.95*float64(value-minV)/float64(denom)
+		bars[idx] = chrome.VBar{
+			Value: valueFn(value),
+			Share: share,
+			Level: bgLevel(share),
 		}
 	}
 	return bars
@@ -199,7 +250,7 @@ func chartValues(series []ChartPoint) ([]int, []int) {
 // writeGraphSection stacks the two native line/area charts (each with its
 // centered `<h3>` sub-title) starting at y=top and returns the total
 // section height (including the bottom margin).
-func writeGraphSection(b *strings.Builder, series []ChartPoint, top float64) float64 {
+func writeGraphSection(b *strings.Builder, series []ChartPoint, dateLocale locale.DateTime, top float64) float64 {
 	totals, news := chartValues(series)
 	center := float64(chrome.CardWidth) / 2
 	maxW := float64(chrome.CardWidth) - 2*chartColumnPad
@@ -208,13 +259,13 @@ func writeGraphSection(b *strings.Builder, series []ChartPoint, top float64) flo
 	m, subH := chrome.SVGSubHeader(center, y, maxW, "Total stargazers")
 	b.WriteString(m)
 	y += subH
-	writeGraphChart(b, series, totals, slices.Min(totals), "Total stargazers graph", y)
+	writeGraphChart(b, series, dateLocale, totals, slices.Min(totals), "Total stargazers graph", y)
 	y += graphHeight
 
 	m2, _ := chrome.SVGSubHeader(center, y, maxW, "New stargazers per day")
 	b.WriteString(m2)
 	y += subH
-	writeGraphChart(b, series, news, 0, "New stargazers per day graph", y)
+	writeGraphChart(b, series, dateLocale, news, 0, "New stargazers per day graph", y)
 	y += graphHeight
 
 	return y + chartMarginBottom
@@ -225,7 +276,7 @@ func writeGraphSection(b *strings.Builder, series []ChartPoint, top float64) flo
 // vertical placement inside the section is set by yOffset. low is the
 // Y-axis lower bound: the series minimum for the cumulative chart and 0
 // for the increments chart, matching upstream's `Graph.timeline` options.
-func writeGraphChart(b *strings.Builder, series []ChartPoint, values []int, low int, label string, yOffset float64) {
+func writeGraphChart(b *strings.Builder, series []ChartPoint, dateLocale locale.DateTime, values []int, low int, label string, yOffset float64) {
 	const (
 		width  = 480.0
 		height = graphHeight
@@ -305,7 +356,7 @@ func writeGraphChart(b *strings.Builder, series []ChartPoint, values []int, low 
 			continue
 		}
 		p := points[i]
-		label := pt.Date.UTC().Format("Jan 2")
+		label := dateLocale.MonthDay(pt.Date.UTC())
 		ly := top + plotH + 12
 		fmt.Fprintf(b, `<text x="%.1f" y="%.1f" fill="rgba(127, 127, 127, .8)" text-anchor="end" font-size="10" transform="rotate(-45 %.1f %.1f)">%s</text>`, p[0], ly, p[0], ly, label)
 	}

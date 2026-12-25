@@ -3,6 +3,8 @@ package action
 import (
 	"testing"
 	"time"
+
+	"github.com/mjun0812/github-metrics/internal/githubapi"
 )
 
 // ---------------------------------------------------------------------------
@@ -52,22 +54,25 @@ func TestNewInvocation_ConfigOutputAuto_ResolvesToSVG(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// newInvocation: user / GITHUB_ACTOR fallback (Action mode)
+// newInvocation: an absent user is left for resolveLogin
 // ---------------------------------------------------------------------------
 
-func TestNewInvocation_UserFromGitHubActor(t *testing.T) {
+// TestNewInvocation_UserNotFromGitHubActor asserts an absent user is
+// left empty for resolveLogin, never taken from GITHUB_ACTOR, the
+// account that triggered the run.
+func TestNewInvocation_UserNotFromGitHubActor(t *testing.T) {
 	t.Parallel()
 	inputs := map[string]any{"combined": "yes"} // user is absent; combined opt-in to skip per-plugin fail-fast
 	env := map[string]string{
-		"GITHUB_ACTOR":      "octocat",
+		"GITHUB_ACTOR":      "collaborator",
 		"GITHUB_REPOSITORY": "octocat/test-repo",
 	}
 	inv, err := newInvocation(inputs, env, "/tmp/out")
 	if err != nil {
 		t.Fatalf("newInvocation: %v", err)
 	}
-	if inv.Login != "octocat" {
-		t.Errorf("Login = %q, want %q", inv.Login, "octocat")
+	if inv.Login != "" {
+		t.Errorf("Login = %q, want it left for resolveLogin", inv.Login)
 	}
 }
 
@@ -91,79 +96,28 @@ func TestNewInvocation_GitHubRepositoryParsed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// newInvocation: optimize default injection
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// newInvocation: token resolution chain (#647)
-//
-// After the v3.0 removal of --token / --token-env, the binary resolves the
-// GitHub PAT through a single deterministic chain:
-//
-//	inputs["token"] (= INPUT_TOKEN via ParseInputs) > env["GITHUB_TOKEN"]
-//	                                                > empty (delegated to
-//	                                                  TokenValidator stage 1)
-// ---------------------------------------------------------------------------
-
-func TestNewInvocation_Token_InputTokenWinsOverGitHubToken(t *testing.T) {
+func TestNewInvocation_Token(t *testing.T) {
 	t.Parallel()
-	inputs := map[string]any{
-		"user":     "octocat",
-		"token":    "input_token_value",
-		"dryrun":   true,
-		"combined": "yes",
-	}
-	env := map[string]string{"GITHUB_TOKEN": "github_token_value"}
-	inv, err := newInvocation(inputs, env, "/tmp/out")
-	if err != nil {
-		t.Fatalf("newInvocation: %v", err)
-	}
-	if got := inv.Token.Reveal(); got != "input_token_value" {
-		t.Errorf("token = %q, want %q (INPUT_TOKEN must beat GITHUB_TOKEN)",
-			got, "input_token_value")
-	}
-}
-
-func TestNewInvocation_Token_GitHubTokenFallback(t *testing.T) {
-	t.Parallel()
-	inputs := map[string]any{
-		"user":     "octocat",
-		"dryrun":   true,
-		"combined": "yes",
-	} // no inputs["token"]
-	env := map[string]string{"GITHUB_TOKEN": "github_token_value"}
-	inv, err := newInvocation(inputs, env, "/tmp/out")
-	if err != nil {
-		t.Fatalf("newInvocation: %v", err)
-	}
-	if got := inv.Token.Reveal(); got != "github_token_value" {
-		t.Errorf("token = %q, want fallback to GITHUB_TOKEN", got)
-	}
-	// The fallback also seeds inputs["token"] so downstream readers
-	// (banner / validators) see the same resolved value.
-	if got := inv.Inputs["token"]; got != "github_token_value" {
-		t.Errorf("inputs[\"token\"] = %v, want fallback value", got)
-	}
-}
-
-func TestNewInvocation_Token_NeitherSet_DelegatesToValidator(t *testing.T) {
-	t.Parallel()
-	// newInvocation does NOT itself error on a missing token — the
-	// TokenValidator stage 1 surfaces that diagnostic so the
-	// use_mocked_data / MOCKED_TOKEN paths can still bypass it.
-	inputs := map[string]any{
-		"user":     "octocat",
-		"dryrun":   true,
-		"combined": "yes",
-	}
-	env := map[string]string{}
-	inv, err := newInvocation(inputs, env, "/tmp/out")
-	if err != nil {
-		t.Fatalf("newInvocation: %v", err)
-	}
-	if got := inv.Token.Reveal(); got != "" {
-		t.Errorf("token = %q, want empty string (delegated to validator)", got)
+	for _, tc := range []struct{ input, env, want string }{
+		{"input_token", "github_token", "input_token"},
+		{"", "github_token", "github_token"},
+		{"", "", ""},
+	} {
+		inputs := map[string]any{"user": "octocat", "dryrun": true, "combined": "yes"}
+		if tc.input != "" {
+			inputs["token"] = tc.input
+		}
+		env := map[string]string{}
+		if tc.env != "" {
+			env["GITHUB_TOKEN"] = tc.env
+		}
+		inv, err := newInvocation(inputs, env, "/tmp/out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inv.Token.Reveal() != tc.want || (tc.want != "" && inv.Inputs["token"] != tc.want) {
+			t.Errorf("input %q and env %q: expected %q in the invocation and inputs", tc.input, tc.env, tc.want)
+		}
 	}
 }
 
@@ -196,10 +150,10 @@ func TestNewInvocation_CommitterMessagePlaceholders(t *testing.T) {
 	}
 }
 
-// TestNewInvocation_CommitterMessageDefaultRunPlaceholder covers the CLI code
-// default ("Auto-generated metrics for run #${run}"): ${run} must expand even
-// when the message input is not supplied.
-func TestNewInvocation_CommitterMessageDefaultRunPlaceholder(t *testing.T) {
+// TestNewInvocation_CommitterMessageDefaultPlaceholder covers the
+// metadata.yml default ("Update ${filename} - [Skip GitHub Action]"):
+// ${filename} must expand even when the message input is not supplied.
+func TestNewInvocation_CommitterMessageDefaultPlaceholder(t *testing.T) {
 	t.Parallel()
 	inputs := map[string]any{"user": "octocat", "combined": "yes"}
 	env := map[string]string{
@@ -210,7 +164,7 @@ func TestNewInvocation_CommitterMessageDefaultRunPlaceholder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newInvocation: %v", err)
 	}
-	want := "Auto-generated metrics for run #42"
+	want := "Update github-metrics.svg - [Skip GitHub Action]"
 	if inv.CommitterMessage != want {
 		t.Errorf("CommitterMessage = %q, want %q", inv.CommitterMessage, want)
 	}
@@ -271,6 +225,35 @@ func TestNewInvocation_OutputRetryInputsWired(t *testing.T) {
 	}
 }
 
+// TestNewInvocation_RetriesStrictIntegers pins that both retry counts
+// are read like every other whole-number input (pluginutil.ReadInt): a
+// value that is not a whole number keeps the default instead of
+// reading its leading digits ("5x" was 5, "2.5" was 2).
+func TestNewInvocation_RetriesStrictIntegers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in         any
+		want, outW int
+	}{
+		{"4", 4, 4},
+		{" 4 ", 4, 4},
+		{4.0, 4, 4},
+		{"5x", 3, 5},
+		{"2.5", 3, 5},
+		{"soon", 3, 5},
+	} {
+		inputs := map[string]any{"user": "octocat", "combined": "yes", "retries": tc.in, "retries_output_action": tc.in}
+		inv, err := newInvocation(inputs, map[string]string{"GITHUB_REPOSITORY": "mjun0812/test"}, "/tmp/out")
+		if err != nil {
+			t.Fatalf("newInvocation(%#v): %v", tc.in, err)
+		}
+		if inv.RetryPolicy.Retries != tc.want || inv.OutputRetryPolicy.Retries != tc.outW {
+			t.Errorf("retries %#v: Retries/OutputRetries = %d/%d, want %d/%d",
+				tc.in, inv.RetryPolicy.Retries, inv.OutputRetryPolicy.Retries, tc.want, tc.outW)
+		}
+	}
+}
+
 // TestNewCommitter_UsesOutputRetryPolicy pins that the committer consumes the
 // output-action retry policy, not the rendering one.
 func TestNewCommitter_UsesOutputRetryPolicy(t *testing.T) {
@@ -286,5 +269,81 @@ func TestNewCommitter_UsesOutputRetryPolicy(t *testing.T) {
 	}
 	if c.Policy != inv.OutputRetryPolicy {
 		t.Errorf("Committer.Policy = %+v, want OutputRetryPolicy %+v", c.Policy, inv.OutputRetryPolicy)
+	}
+}
+
+// TestNewInvocation_BranchDefaultsToWorkflowRef verifies committer_branch
+// defaults to the branch in GITHUB_REF, as upstream, while an explicit
+// input wins and a non-branch ref leaves the default branch.
+func TestNewInvocation_BranchDefaultsToWorkflowRef(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		input, ref, want string
+	}{
+		"branch ref":   {ref: "refs/heads/metrics", want: "metrics"},
+		"input wins":   {input: "main", ref: "refs/heads/metrics", want: "main"},
+		"tag ref":      {ref: "refs/tags/v1"},
+		"pull request": {ref: "refs/pull/7/merge"},
+		"no ref":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inputs := map[string]any{"user": "octocat", "combined": "yes"}
+			if tc.input != "" {
+				inputs["committer_branch"] = tc.input
+			}
+			env := map[string]string{"GITHUB_REPOSITORY": "o/r"}
+			if tc.ref != "" {
+				env["GITHUB_REF"] = tc.ref
+			}
+			inv, err := newInvocation(inputs, env, "/tmp/out")
+			if err != nil {
+				t.Fatalf("newInvocation: %v", err)
+			}
+			if inv.Branch != tc.want {
+				t.Errorf("Branch = %q, want %q", inv.Branch, tc.want)
+			}
+		})
+	}
+}
+
+// An empty output_dir falls back to its metadata.yml default.
+func TestNewInvocation_OutputDirDefault(t *testing.T) {
+	t.Parallel()
+	inputs := map[string]any{"user": "octocat", "output_action": "none", "output_dir": ""}
+	inv, err := newInvocation(inputs, map[string]string{}, "/tmp/out")
+	if err != nil {
+		t.Fatalf("newInvocation: %v", err)
+	}
+	if !inv.PerPlugin || inv.OutputDir != "./metrics-renders/" {
+		t.Errorf("PerPlugin/OutputDir = %v/%q, want true/./metrics-renders/", inv.PerPlugin, inv.OutputDir)
+	}
+}
+
+// TestNewInvocation_GitHubAPIEndpoints checks the endpoints default to
+// github.com through their metadata.yml defaults, and that a given
+// endpoint is used. githubapi.NewGraphQL appends /graphql.
+func TestNewInvocation_GitHubAPIEndpoints(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rest, graphql         any
+		wantRest, wantGraphQL string
+	}{
+		{nil, nil, githubapi.DefaultRESTBaseURL, "https://api.github.com"},
+		{"", "", githubapi.DefaultRESTBaseURL, "https://api.github.com"},
+		{"https://ghe.example/api/v3", "https://ghe.example/api/graphql", "https://ghe.example/api/v3", "https://ghe.example/api/graphql"},
+	} {
+		inputs := map[string]any{"user": "octocat", "combined": "yes"}
+		if tc.rest != nil {
+			inputs["github_api_rest"] = tc.rest
+			inputs["github_api_graphql"] = tc.graphql
+		}
+		inv, err := newInvocation(inputs, map[string]string{}, "/tmp/out")
+		if err != nil {
+			t.Fatalf("newInvocation: %v", err)
+		}
+		if inv.GitHubAPIRest != tc.wantRest || inv.GitHubAPIGraphQL != tc.wantGraphQL {
+			t.Errorf("rest=%v graphql=%v: endpoints = %q/%q, want %q/%q", tc.rest, tc.graphql, inv.GitHubAPIRest, inv.GitHubAPIGraphQL, tc.wantRest, tc.wantGraphQL)
+		}
 	}
 }

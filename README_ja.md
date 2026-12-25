@@ -10,31 +10,35 @@ GitHub プロフィールまたはリポジトリのメトリクスを SVG / PNG
 `lowlighter/metrics`で必要だった、NodeランタイムとChrome headlessは不要です。
 **GitHub Action**、**Standalone CLI**、**Docker** のいずれの形態でも動作します。
 
+[クイックスタート](docs/quickstart.ja.md)では、GitHub ActionsでプロフィールREADMEにカードを表示する手順と、CLIやDockerで試す方法を紹介します。
+
 既存の `lowlighter/metrics` ワークフローは `uses:` 行を差し替えるだけで動作します。
-移植ガイドと未移植機能の一覧は [`docs/migration-to-go_ja.md`](docs/migration-to-go_ja.md) を参照してください。
+移植ガイドと未移植機能の一覧は [`docs/migration-to-go.ja.md`](docs/migration-to-go.ja.md) を参照してください。
 
 ## プラグイン
 
 <!-- AUTOGEN_START: plugins-gallery -->
 | | | |
 |:---:|:---:|:---:|
-| [![achievements](docs/examples/plugin-achievements.svg)](docs/plugins/achievements.md) | [![activity](docs/examples/plugin-activity.svg)](docs/plugins/activity.md) | [![calendar](docs/examples/plugin-calendar.svg)](docs/plugins/calendar.md) |
-| [`achievements`](docs/plugins/achievements.md) | [`activity`](docs/plugins/activity.md) | [`calendar`](docs/plugins/calendar.md) |
-| [![contributors](docs/examples/plugin-contributors-repo-contributions.svg)](docs/plugins/contributors.md) | [![habits](docs/examples/plugin-habits.svg)](docs/plugins/habits.md) | [![header](docs/examples/plugin-header.svg)](docs/plugins/header.md) |
-| [`contributors`](docs/plugins/contributors.md) | [`habits`](docs/plugins/habits.md) | [`header`](docs/plugins/header.md) |
-| [![isocalendar](docs/examples/plugin-isocalendar.svg)](docs/plugins/isocalendar.md) | [![languages](docs/examples/plugin-languages.svg)](docs/plugins/languages.md) | [![notable](docs/examples/plugin-notable.svg)](docs/plugins/notable.md) |
-| [`isocalendar`](docs/plugins/isocalendar.md) | [`languages`](docs/plugins/languages.md) | [`notable`](docs/plugins/notable.md) |
-| [![people](docs/examples/plugin-people.svg)](docs/plugins/people.md) | [![reactions](docs/examples/plugin-reactions.svg)](docs/plugins/reactions.md) | [![repositories](docs/examples/plugin-repositories.svg)](docs/plugins/repositories.md) |
-| [`people`](docs/plugins/people.md) | [`reactions`](docs/plugins/reactions.md) | [`repositories`](docs/plugins/repositories.md) |
-| [![sponsors](docs/examples/plugin-sponsors.svg)](docs/plugins/sponsors.md) | [![sponsorships](docs/examples/plugin-sponsorships.svg)](docs/plugins/sponsorships.md) | [![stargazers](docs/examples/plugin-stargazers.svg)](docs/plugins/stargazers.md) |
-| [`sponsors`](docs/plugins/sponsors.md) | [`sponsorships`](docs/plugins/sponsorships.md) | [`stargazers`](docs/plugins/stargazers.md) |
-| [![starlists](docs/examples/plugin-starlists.svg)](docs/plugins/starlists.md) | [![stars](docs/examples/plugin-stars.svg)](docs/plugins/stars.md) | [![topics](docs/examples/plugin-topics.svg)](docs/plugins/topics.md) |
-| [`starlists`](docs/plugins/starlists.md) | [`stars`](docs/plugins/stars.md) | [`topics`](docs/plugins/topics.md) |
-| [![traffic](docs/examples/plugin-traffic.svg)](docs/plugins/traffic.md) | [![stargazers worldmap](docs/examples/plugin-stargazers-worldmap.svg)](docs/plugins/stargazers.md) | |
-| [`traffic`](docs/plugins/traffic.md) | [`stargazers` — worldmap](docs/plugins/stargazers.md) | |
+| [![achievements](docs/examples/plugin-achievements.svg)](docs/plugins/achievements.ja.md) | [![activity](docs/examples/plugin-activity.svg)](docs/plugins/activity.ja.md) | [![calendar](docs/examples/plugin-calendar.svg)](docs/plugins/calendar.ja.md) |
+| [`achievements`](docs/plugins/achievements.ja.md) | [`activity`](docs/plugins/activity.ja.md) | [`calendar`](docs/plugins/calendar.ja.md) |
+| [![contributors](docs/examples/plugin-contributors-repo-contributions.svg)](docs/plugins/contributors.ja.md) | [![effort](docs/examples/plugin-effort.svg)](docs/plugins/effort.ja.md) | [![habits](docs/examples/plugin-habits.svg)](docs/plugins/habits.ja.md) |
+| [`contributors`](docs/plugins/contributors.ja.md) | [`effort`](docs/plugins/effort.ja.md) | [`habits`](docs/plugins/habits.ja.md) |
+| [![header](docs/examples/plugin-header.svg)](docs/plugins/header.ja.md) | [![isocalendar](docs/examples/plugin-isocalendar.svg)](docs/plugins/isocalendar.ja.md) | [![languages](docs/examples/plugin-languages.svg)](docs/plugins/languages.ja.md) |
+| [`header`](docs/plugins/header.ja.md) | [`isocalendar`](docs/plugins/isocalendar.ja.md) | [`languages`](docs/plugins/languages.ja.md) |
+| [![notable](docs/examples/plugin-notable.svg)](docs/plugins/notable.ja.md) | [![people](docs/examples/plugin-people.svg)](docs/plugins/people.ja.md) | [![reactions](docs/examples/plugin-reactions.svg)](docs/plugins/reactions.ja.md) |
+| [`notable`](docs/plugins/notable.ja.md) | [`people`](docs/plugins/people.ja.md) | [`reactions`](docs/plugins/reactions.ja.md) |
+| [![releases](docs/examples/plugin-releases.svg)](docs/plugins/releases.ja.md) | [![repositories](docs/examples/plugin-repositories.svg)](docs/plugins/repositories.ja.md) | [![sponsors](docs/examples/plugin-sponsors.svg)](docs/plugins/sponsors.ja.md) |
+| [`releases`](docs/plugins/releases.ja.md) | [`repositories`](docs/plugins/repositories.ja.md) | [`sponsors`](docs/plugins/sponsors.ja.md) |
+| [![sponsorships](docs/examples/plugin-sponsorships.svg)](docs/plugins/sponsorships.ja.md) | [![stargazers](docs/examples/plugin-stargazers.svg)](docs/plugins/stargazers.ja.md) | [![starlists](docs/examples/plugin-starlists.svg)](docs/plugins/starlists.ja.md) |
+| [`sponsorships`](docs/plugins/sponsorships.ja.md) | [`stargazers`](docs/plugins/stargazers.ja.md) | [`starlists`](docs/plugins/starlists.ja.md) |
+| [![stars](docs/examples/plugin-stars.svg)](docs/plugins/stars.ja.md) | [![topics](docs/examples/plugin-topics.svg)](docs/plugins/topics.ja.md) | [![traffic](docs/examples/plugin-traffic.svg)](docs/plugins/traffic.ja.md) |
+| [`stars`](docs/plugins/stars.ja.md) | [`topics`](docs/plugins/topics.ja.md) | [`traffic`](docs/plugins/traffic.ja.md) |
+| [![stargazers worldmap](docs/examples/plugin-stargazers-worldmap.svg)](docs/plugins/stargazers.ja.md) | | |
+| [`stargazers` — worldmap](docs/plugins/stargazers.ja.md) | | |
 <!-- AUTOGEN_END: plugins-gallery -->
 
-すべての入力は [`action.yml`](action.yml) を参考にしてください。対応する `lowlighter/metrics` の入力と同一です。  
+すべての入力は [`action.yml`](action.yml) を参考にしてください。対応する `lowlighter/metrics` の入力と同一です。
 templateは現在`classic` と `repository` の 2 種類があり、`classic` はユーザープロフィールを`repository` はリポジトリの情報を生成します。
 
 ## Usage
@@ -61,7 +65,7 @@ jobs:
   github-metrics:
     runs-on: ubuntu-latest
     steps:
-      - uses: mjun0812/github-metrics@v5
+      - uses: mjun0812/github-metrics@v6
         with:
           user: octocat
           token: ${{ secrets.METRICS_TOKEN }}
@@ -74,7 +78,7 @@ jobs:
           output_condition: data-changed
 
       # Repository
-      - uses: mjun0812/github-metrics@v5
+      - uses: mjun0812/github-metrics@v6
         with:
           user: ${{ github.repository_owner }}
           repo: ${{ github.event.repository.name }}
@@ -85,6 +89,14 @@ jobs:
 
 結合済みの 1 枚のSVGが欲しい場合は、ワークフローで `combined: 'yes'` を渡します。
 完全なワークフロー例は [docs/examples/profile-readme.md](docs/examples/profile-readme.md) を参照してください。
+
+公開リポジトリを一から開発する場合の工数と費用を見積もるには、プロフィール用のステップの`with`に次の設定を追加します。
+[effortプラグイン](docs/plugins/effort.ja.md)は各リポジトリをクローンしてコードの行数を数えるため、リポジトリが多いと時間がかかります。
+
+```yaml
+plugin_effort: "yes"
+repositories_private: exclude
+```
 
 ### CLI
 
@@ -103,12 +115,8 @@ curl -L -o metrics-cli \
   "https://github.com/mjun0812/github-metrics/releases/download/${VERSION}/metrics-cli_${VERSION}_darwin_arm64"
 chmod +x metrics-cli
 
-# あるいは go install 経由 (Go 1.26+ が必要):
-go install github.com/mjun0812/github-metrics/cmd/metrics-cli@latest
-
-# SVG を標準出力にレンダリングします。GITHUB_TOKEN をシェルで設定しておいてください。
-GITHUB_TOKEN=$(gh auth token) metrics-cli --user octocat \
-  --output svg --dryrun --filename -
+GITHUB_TOKEN="$(gh auth token)" ./metrics-cli --user octocat \
+  --combined --plugin plugin_header=yes --dryrun --filename -
 ```
 
 ### Docker
@@ -130,6 +138,7 @@ docker run --rm \
 | `svg`          | `image/svg+xml`    | Go テンプレート (高さは Go 側で算出)                   |
 | `png` / `jpeg` | `image/png/jpeg`   | SVG → resvg ラスタライザ (jpeg は Go 側で再エンコード) |
 | `json`         | `application/json` | `lowlighter/metrics` と同じ構造                        |
+| `markdown`     | `text/markdown`    | リンク付き markdown、per-plugin SVG を埋め込む (後述)  |
 
 JSON 出力は採用済み plugin について `lowlighter/metrics` と **同じ構造** ですが、バイト互換ではありません。
 一部の upstream フィールドがなく、いくつかの追加フィールドがあり、GitHub が返せなかった件数は `NaN` ではなく `0` になります。
@@ -152,27 +161,73 @@ SVG 出力は **DOM 構造が同等** です。要素 / 属性 / class の構造
 <img src="metrics-renders/activity.svg" width="100%">
 ```
 
+### リンク付き README (`config_output: markdown`)
+
+GitHub は SVG を `<img>` で表示するため、カード内はクリックできません。
+`config_output: markdown` はリンクが機能する README のセクションを書き出します。`notable` は表として描画され、各リポジトリからそのリポジトリでのあなたのコミット・プルリクエスト・Issue へリンクします。`repositories` は注目リポジトリを一覧し、各リポジトリのスター・フォーク・Issue・プルリクエストへリンクします。`activity` は最近のイベントを一覧し、関係するプルリクエスト・Issue・ブランチ・リポジトリへリンクします。非公開リポジトリのイベントにはリンクを付けません。
+markdown 形式を持たないプラグインは、通常どおり `output_dir` に書き出した per-plugin SVG として埋め込まれます。
+
+README のセクションを置きたい位置にマーカーを書き、`markdown` (テンプレート) と `filename` (出力) の両方にそのファイルを指定します。
+実行ごとにマーカーの間だけが置き換わり、ファイルの他の部分は残ります。
+
+```markdown
+# Hi, I'm octocat
+
+<!-- github-metrics:header -->
+
+<!-- github-metrics:notable -->
+```
+
+```yaml
+- uses: mjun0812/github-metrics@v6
+  with:
+    token: ${{ secrets.METRICS_TOKEN }}
+    config_output: markdown
+    markdown: README.md
+    filename: README.md
+    output_action: none
+    plugin_header: yes
+    plugin_notable: yes
+# その後、README.md と metrics-renders/ を通常のコミットステップでコミットする
+```
+
+per-plugin モードは複数のファイルを書き出すため、`output_action` は `none` にし、後続のステップでコミットします。
+`combined: yes` では action が markdown ファイルをコミットしますが、埋め込む SVG がないため、markdown 形式を持たないプラグインは省略されます。
+詳しくは[Markdownの出力方法](docs/rendering.ja.md#7-markdown-出力)を参照してください。
+
+### Agent Skill
+
+本リポジトリには、コーディングエージェントが`github-metrics`でできることや使い方の案内、プラグインと出力形式(SVG・PNG・JPEG・Markdown・JSON・YAML)の選定、GitHub Actionsワークフローや`--config` YAMLの作成、CLI / Dockerによるカード生成や数値データの出力までを一貫して支援するための[Agent Skill](https://agentskills.io/)を[`skills/github-metrics`](skills/github-metrics/SKILL.md)として同梱しています。
+
+`skills` CLIで導入するか、[`skills/github-metrics`](skills/github-metrics/SKILL.md)ディレクトリをエージェントのskillsディレクトリへ配置して利用します。
+
+```sh
+npx skills add mjun0812/github-metrics --skill github-metrics
+```
+
+スキルを導入すると、エージェントに要望を伝えるだけで設定作成と生成確認を進められます(例: 「`github-metrics`でheader・languages・activityのプロフィールカードを生成するワークフローを作って」)。
+
 ## `lowlighter/metrics` からの移行
 
 1. `uses:` 行を差し替えます。
 
    ```diff
    - uses: lowlighter/metrics@v3.34
-   + uses: mjun0812/github-metrics@v5
+   + uses: mjun0812/github-metrics@v6
    ```
 
 2. ワークフローを再実行します。未移植 plugin のゲートは `with:` ブロックに残ったままでも問題ありません。都合の良いタイミングで削除します。
 
 3. 出力を比較します。JSON のキーは上記の差分を除いて一致するはずです。SVG は構造的に一致するはずです (差分を取る前に `xmllint --format` で整形します)。
 
-[`docs/migration-to-go_ja.md`](docs/migration-to-go_ja.md) には、採用済み plugin と未移植 plugin、テンプレート、出力形式、1 行ロールバック手順を含む完全なマトリクスを記載しています。
+[`docs/migration-to-go.ja.md`](docs/migration-to-go.ja.md) には、採用済み plugin と未移植 plugin、テンプレート、出力形式、1 行ロールバック手順を含む完全なマトリクスを記載しています。
 
 ## リリースの検証
 
 すべてのリリースは GitHub Actions issuer に対して cosign keyless OIDC で署名されます。イメージマニフェストを検証するには次を実行します。
 
 ```sh
-cosign verify ghcr.io/mjun0812/github-metrics:v5.0.0 \
+cosign verify ghcr.io/mjun0812/github-metrics:v6.0.0 \
   --certificate-identity-regexp \
     'https://github.com/mjun0812/github-metrics/.github/workflows/release.yml@refs/tags/v.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -182,8 +237,8 @@ GitHub Release に添付されるバイナリには、`SHA256SUMS` ファイル�
 バイナリの検証には `cosign verify-blob` を使います。
 
 ```sh
-cosign verify-blob metrics-cli_v5.0.0_linux_amd64 \
-  --bundle metrics-cli_v5.0.0_linux_amd64.cosign.bundle \
+cosign verify-blob metrics-cli_v6.0.0_linux_amd64 \
+  --bundle metrics-cli_v6.0.0_linux_amd64.cosign.bundle \
   --certificate-identity-regexp \
     'https://github.com/mjun0812/github-metrics/.github/workflows/release.yml@refs/tags/v.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -191,7 +246,7 @@ cosign verify-blob metrics-cli_v5.0.0_linux_amd64 \
 
 ## Contribute
 
-バグ報告と pull request を歓迎します。PR を開く前に [`CONTRIBUTING.md`](CONTRIBUTING.md) の開発ワークフロー (ツールチェーン、hooks、テストカテゴリ) とプロジェクトのスコープ規律を必ず読んでください。未移植機能の一覧は [`docs/migration-to-go_ja.md`](docs/migration-to-go_ja.md) にあります。
+バグ報告と pull request を歓迎します。PR を開く前に [`CONTRIBUTING.md`](CONTRIBUTING.md) の開発ワークフロー (ツールチェーン、hooks、テストカテゴリ) とプロジェクトのスコープ規律を必ず読んでください。未移植機能の一覧は [`docs/migration-to-go.ja.md`](docs/migration-to-go.ja.md) にあります。
 
 ## License
 

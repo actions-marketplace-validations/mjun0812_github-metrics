@@ -1,12 +1,14 @@
 package action
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
@@ -16,13 +18,12 @@ import (
 // Committer drives the output_action dispatch (commit / pull-request
 // variants). The struct is populated by NewCommitter from an
 // *Invocation; Run executes the configured action.
-//
-// Phase 3 ships only the `commit` path. The `pull-request*` variants
-// land in Phase 4; for now the Committer rejects them
-// with a clear error so the integration boundary is explicit.
 type Committer struct {
-	REST   *githubapi.REST
-	Policy RetryPolicy
+	REST *githubapi.REST
+	// GraphQL moves the branch of a tree commit (Files set) with
+	// updateRefs. Build it without inner retries: the update is a write.
+	GraphQL *githubapi.GraphQL
+	Policy  RetryPolicy
 
 	RepoOwner string
 	RepoName  string
@@ -37,6 +38,10 @@ type Committer struct {
 	// and skips when bytes are equivalent.
 	Condition string
 
+	// Format is the output format; the data-changed gate applies to
+	// "svg" only, as upstream.
+	Format string
+
 	// RunID is the GitHub Actions run id used to scope the
 	// pull-request head branch (`metrics-run-<RunID>`). Required for
 	// the pull-request* paths; ignored for commit / none.
@@ -44,10 +49,38 @@ type Committer struct {
 
 	Body []byte
 
+	// Files are written beside Filename in the same commit, such as the
+	// SVGs a markdown file embeds from markdown_cache. When it is set,
+	// the commit goes through the git data API as one commit holding
+	// every file; otherwise Filename alone goes through the contents
+	// API.
+	Files []CommitFile
+
 	// Result fields populated by Run.
 	MetricsURL string // https://github.com/<owner>/<name>/blob/<branch>/<filename> (or PR URL for pull-request*)
-	Skipped    bool   // true when output_condition=data-changed and content matched
+	Skipped    bool   // true when the branch already holds Body (and Files), or output_condition=data-changed and the data matched
 	PRNumber   int    // populated for pull-request* paths after PR creation
+
+	// pendingUpdates are the tree commits whose ref update may have
+	// been applied without a success answer, oldest first. They carry
+	// across retries of commitTree.
+	pendingUpdates []pendingUpdate
+	// basedOn is the branch tip the first attempt of commitTree read,
+	// then the last tip a retry checked; a retry on a branch moved from
+	// it checks the commits since it for conflicts.
+	basedOn string
+	// refusedAt is the branch tip at which GitHub last refused the ref
+	// update, with refusal; repositoryID is the repository's node ID.
+	refusedAt    string
+	refusal      error
+	repositoryID string
+}
+
+// CommitFile is a file the committer writes beside Filename. Path is
+// relative to the repository root, with forward slashes.
+type CommitFile struct {
+	Path string
+	Body []byte
 }
 
 // CommitterAuthor carries the commit author identity used by the
@@ -76,15 +109,13 @@ func NewCommitter(rest *githubapi.REST, inv *Invocation, body []byte) (*Committe
 		Author:    CommitterAuthor{Name: inv.CommitterAuthor, Email: inv.CommitterEmail},
 		Action:    inv.OutputAction,
 		Condition: inv.OutputCondition,
+		Format:    inv.Format,
 		RunID:     inv.RunID,
 		Body:      body,
 	}
 	if c.needsRepoIdentity() {
 		if c.RepoOwner == "" || c.RepoName == "" {
 			return nil, errors.New("NewCommitter: repo owner/name missing (set GITHUB_REPOSITORY in Action mode)")
-		}
-		if rest == nil {
-			return nil, errors.New("NewCommitter: nil REST client")
 		}
 	}
 	return c, nil
@@ -126,7 +157,7 @@ func (c *Committer) runCommit(ctx context.Context) error {
 	}
 
 	// Step 2 (optional): data-changed check.
-	if c.Condition == "data-changed" {
+	if c.Condition == "data-changed" && c.Format == "svg" {
 		cmp := &HashComparator{
 			REST:      c.REST,
 			RepoOwner: c.RepoOwner,
@@ -149,20 +180,70 @@ func (c *Committer) runCommit(ctx context.Context) error {
 		}
 	}
 
+	if len(c.Files) > 0 {
+		return c.runTreeCommit(ctx)
+	}
+
 	// Step 3: previous-sha lookup (404 = new file; other 4xx/5xx propagate).
-	prevSHA, prevErr := c.fetchPreviousSHA(ctx)
+	var prevSHA string
+	var same bool
+	prevErr := c.Policy.Do(ctx, func() error {
+		var fetchErr error
+		prevSHA, same, fetchErr = c.fetchPreviousSHA(ctx)
+		return fetchErr
+	})
 	if prevErr != nil {
 		return fmt.Errorf("committer: fetch previous file: %w", prevErr)
 	}
-
-	// Step 4: commit.
-	if err := c.Policy.Do(ctx, func() error { return c.putContents(ctx, c.commitBranch(), prevSHA) }); err != nil {
-		return fmt.Errorf("committer: putContents: %w", err)
+	if same {
+		c.Skipped = true
+		return nil
 	}
 
-	c.MetricsURL = fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s",
-		c.RepoOwner, c.RepoName, c.commitBranch(), c.Filename)
+	// Step 4: commit.
+	if err := c.Policy.Do(ctx, func() error {
+		var putErr error
+		c.MetricsURL, putErr = c.putContents(ctx, c.commitBranch(), prevSHA)
+		return putErr
+	}); err != nil {
+		return fmt.Errorf("committer: putContents: %w", err)
+	}
 	return nil
+}
+
+// escapeSegments escapes each "/"-separated segment of a branch name or
+// file path for use in a URL path, keeping the separators, so that
+// characters such as "#", "?" and "%" stay part of the name.
+func escapeSegments(name string) string {
+	segments := strings.Split(name, "/")
+	for idx, segment := range segments {
+		segments[idx] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
+}
+
+// contentsPath returns the contents API path of Filename, read at
+// branch when one is given ("" reads the default branch).
+func (c *Committer) contentsPath(branch string) string {
+	path := fmt.Sprintf("/repos/%s/%s/contents/%s", c.RepoOwner, c.RepoName, escapeSegments(c.Filename))
+	if branch != "" {
+		path += "?ref=" + url.QueryEscape(branch)
+	}
+	return path
+}
+
+// refPath returns the git refs API path of branch, which deletes the
+// ref.
+func (c *Committer) refPath(branch string) string {
+	return fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", c.RepoOwner, c.RepoName, escapeSegments(branch))
+}
+
+// exactRefPath returns the git ref API path that reads branch. The
+// singular git/ref endpoint matches the name exactly; GET git/refs
+// answers 200 with the refs the name prefixes, so a missing "metrics"
+// would pass for an existing "metrics-old".
+func (c *Committer) exactRefPath(branch string) string {
+	return fmt.Sprintf("/repos/%s/%s/git/ref/heads/%s", c.RepoOwner, c.RepoName, escapeSegments(branch))
 }
 
 // commitBranch returns Branch when set, otherwise an empty string —
@@ -180,8 +261,7 @@ func (c *Committer) ensureBranch(ctx context.Context) error {
 		// Empty branch means "use default" — nothing to ensure.
 		return nil
 	}
-	path := fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", c.RepoOwner, c.RepoName, c.Branch)
-	_, resp, err := c.REST.Get(ctx, path, nil)
+	_, resp, err := c.REST.Get(ctx, c.exactRefPath(c.Branch), nil)
 	if err != nil {
 		return wrapRetryable(err, resp)
 	}
@@ -199,37 +279,51 @@ func (c *Committer) ensureBranch(ctx context.Context) error {
 }
 
 // fetchPreviousSHA looks up the existing file's blob sha so PUT
-// /contents can do conflict detection. Returns "" + nil when the file
-// does not exist (404).
-func (c *Committer) fetchPreviousSHA(ctx context.Context) (string, error) {
-	path := fmt.Sprintf("/repos/%s/%s/contents/%s", c.RepoOwner, c.RepoName, c.Filename)
-	if c.Branch != "" {
-		path += "?ref=" + c.Branch
-	}
-	body, resp, err := c.REST.Get(ctx, path, nil)
+// /contents can do conflict detection, and whether the file already
+// holds Body. Returns "" + false + nil when the file does not exist
+// (404).
+func (c *Committer) fetchPreviousSHA(ctx context.Context) (string, bool, error) {
+	body, resp, err := c.REST.Get(ctx, c.contentsPath(c.Branch), nil)
 	if err != nil {
-		return "", wrapRetryable(err, resp)
+		return "", false, wrapRetryable(err, resp)
 	}
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		return "", nil // new file
+		return "", false, nil // new file
 	}
 	if resp == nil || resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected status %d fetching previous file", statusOf(resp))
+		return "", false, fmt.Errorf("unexpected status %d fetching previous file", statusOf(resp))
 	}
-	var doc struct {
-		SHA string `json:"sha"`
-	}
+	var doc previousFile
 	if jerr := json.Unmarshal(body, &doc); jerr != nil {
-		return "", fmt.Errorf("decode contents response: %w", jerr)
+		return "", false, fmt.Errorf("decode contents response: %w", jerr)
 	}
-	return doc.SHA, nil
+	return doc.SHA, doc.holds(c.Body), nil
+}
+
+// previousFile is the part of a contents API file response the
+// committer reads.
+type previousFile struct {
+	SHA      string `json:"sha"`
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+}
+
+// holds reports whether the file's content is exactly body, so a commit
+// would change nothing, as upstream compares the git blob SHA. A file
+// too large for the API to inline its content never matches.
+func (file previousFile) holds(body []byte) bool {
+	if file.Encoding != "base64" {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(stripNewlines(file.Content))
+	return err == nil && bytes.Equal(decoded, body)
 }
 
 // putContents issues PUT /repos/.../contents/<filename> to create or
 // update the rendered file in the target branch. branch may be empty
-// to commit to the default branch.
-func (c *Committer) putContents(ctx context.Context, branch, prevSHA string) error {
-	path := fmt.Sprintf("/repos/%s/%s/contents/%s", c.RepoOwner, c.RepoName, c.Filename)
+// to commit to the default branch. It returns GitHub's html_url for
+// the committed file, or "" when the response gives none.
+func (c *Committer) putContents(ctx context.Context, branch, prevSHA string) (string, error) {
 	payload := map[string]any{
 		"message": c.Message,
 		"content": base64.StdEncoding.EncodeToString(c.Body),
@@ -246,16 +340,25 @@ func (c *Committer) putContents(ctx context.Context, branch, prevSHA string) err
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, resp, err := c.REST.Put(ctx, path, body, nil)
+	respBody, resp, err := c.REST.Put(ctx, c.contentsPath(""), body, nil)
 	if err != nil {
-		return wrapRetryable(err, resp)
+		return "", wrapRetryable(err, resp)
 	}
 	if resp == nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated) {
-		return fmt.Errorf("unexpected status %d committing %s", statusOf(resp), c.Filename)
+		return "", fmt.Errorf("unexpected status %d committing %s", statusOf(resp), c.Filename)
 	}
-	return nil
+	// GitHub's own link to the committed file.
+	var doc struct {
+		Content struct {
+			HTMLURL string `json:"html_url"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(respBody, &doc) == nil {
+		return doc.Content.HTMLURL, nil
+	}
+	return "", nil
 }
 
 // runPullRequest implements the pull-request path.
@@ -275,7 +378,7 @@ func (c *Committer) runPullRequest(ctx context.Context, mergeMethod string) erro
 	}
 
 	// 2. Optional data-changed check vs baseBranch.
-	if c.Condition == "data-changed" {
+	if c.Condition == "data-changed" && c.Format == "svg" {
 		cmp := &HashComparator{
 			REST:      c.REST,
 			RepoOwner: c.RepoOwner,
@@ -298,47 +401,133 @@ func (c *Committer) runPullRequest(ctx context.Context, mergeMethod string) erro
 		}
 	}
 
-	// 3. Create the run-scoped head branch from baseBranch.
+	// Skip, before creating the head branch, when baseBranch already
+	// holds Body (and Files), so the pull request would change nothing.
+	var same bool
+	baseErr := c.Policy.Do(ctx, func() error {
+		var fetchErr error
+		same, fetchErr = c.branchHolds(ctx, baseBranch)
+		return fetchErr
+	})
+	if baseErr != nil {
+		return fmt.Errorf("committer: fetch previous on base: %w", baseErr)
+	}
+	if same {
+		c.Skipped = true
+		return nil
+	}
+
+	// 3. Create the run-scoped head branch from baseBranch, unless an
+	// earlier step or attempt of the same run already created it.
 	if err := c.Policy.Do(ctx, func() error {
-		return c.createBranchFromBase(ctx, baseBranch, headBranch)
+		return c.ensureHeadBranch(ctx, baseBranch, headBranch)
 	}); err != nil {
 		return fmt.Errorf("committer: create head branch: %w", err)
 	}
 
-	// 4. Commit the file onto headBranch. previous sha lookup uses
-	// headBranch (the freshly-created branch carries no file → 404
-	// → empty prevSHA).
-	prevSHA, prevErr := c.fetchPreviousSHAOnBranch(ctx, headBranch)
-	if prevErr != nil {
-		return fmt.Errorf("committer: fetch previous on head: %w", prevErr)
-	}
-	if err := c.Policy.Do(ctx, func() error { return c.putContents(ctx, headBranch, prevSHA) }); err != nil {
-		return fmt.Errorf("committer: putContents head: %w", err)
+	// 4. Commit the file onto headBranch, unless an earlier attempt of
+	// the run already committed the same content there.
+	if err := c.commitHead(ctx, headBranch); err != nil {
+		return err
 	}
 
-	// 5. POST /pulls.
-	prNum, prURL, err := c.createPullRequest(ctx, baseBranch, headBranch)
-	if err != nil {
+	// 5. Open the pull request, or take the one already open for headBranch.
+	var pull *pullRequest
+	if err := c.Policy.Do(ctx, func() error {
+		var createErr error
+		pull, createErr = c.createPullRequest(ctx, baseBranch, headBranch)
+		return createErr
+	}); err != nil {
 		return fmt.Errorf("committer: create PR: %w", err)
 	}
-	c.PRNumber = prNum
-	c.MetricsURL = prURL
+	if pull == nil {
+		return nil
+	}
+	c.PRNumber = pull.Number
+	c.MetricsURL = pull.HTMLURL
 
 	// 6. Auto-merge variants.
 	if mergeMethod == "" {
 		return nil
 	}
-	if err := c.Policy.Do(ctx, func() error { return c.mergePullRequest(ctx, prNum, mergeMethod) }); err != nil {
-		return fmt.Errorf("committer: merge PR #%d: %w", prNum, err)
+	if err := c.Policy.Do(ctx, func() error { return c.mergePullRequest(ctx, pull.Number, mergeMethod) }); err != nil {
+		return fmt.Errorf("committer: merge PR #%d: %w", pull.Number, err)
+	}
+	if err := c.Policy.Do(ctx, func() error { return c.deleteHeadBranch(ctx, headBranch) }); err != nil {
+		return fmt.Errorf("committer: delete head branch: %w", err)
 	}
 	return nil
 }
 
-// createBranchFromBase issues PUT /git/refs/heads/<head> by first
-// resolving baseBranch's tip SHA (GET /git/refs/heads/<base>) and
-// then POSTing /git/refs. baseBranch="" resolves to the repo's
-// default branch via the repository endpoint.
-func (c *Committer) createBranchFromBase(ctx context.Context, baseBranch, headBranch string) error {
+// branchHolds reports whether branch ("" for the default branch)
+// already holds Body, and Files when set, so a commit would change
+// nothing.
+func (c *Committer) branchHolds(ctx context.Context, branch string) (bool, error) {
+	if len(c.Files) == 0 {
+		_, same, err := c.fetchPreviousSHAOnBranch(ctx, branch)
+		return same, err
+	}
+	resolved, err := c.resolveBaseBranch(ctx, branch)
+	if err != nil {
+		return false, err
+	}
+	plan, err := c.planTree(ctx, resolved)
+	if err != nil {
+		return false, err
+	}
+	return plan.unchanged, nil
+}
+
+// commitHead commits the output onto the pull request's head branch,
+// unless an earlier attempt of the run already committed the same
+// content there.
+func (c *Committer) commitHead(ctx context.Context, headBranch string) error {
+	if len(c.Files) > 0 {
+		if err := c.Policy.Do(ctx, func() error {
+			// The pull request's URL, not the head's, becomes MetricsURL.
+			_, commitErr := c.commitTree(ctx, headBranch)
+			return commitErr
+		}); err != nil {
+			return fmt.Errorf("committer: commit head: %w", err)
+		}
+		return nil
+	}
+	var prevSHA string
+	var headHolds bool
+	prevErr := c.Policy.Do(ctx, func() error {
+		var fetchErr error
+		prevSHA, headHolds, fetchErr = c.fetchPreviousSHAOnBranch(ctx, headBranch)
+		return fetchErr
+	})
+	if prevErr != nil {
+		return fmt.Errorf("committer: fetch previous on head: %w", prevErr)
+	}
+	if !headHolds {
+		if err := c.Policy.Do(ctx, func() error {
+			_, putErr := c.putContents(ctx, headBranch, prevSHA)
+			return putErr
+		}); err != nil {
+			return fmt.Errorf("committer: putContents head: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureHeadBranch creates headBranch at baseBranch's tip (POST
+// /git/refs) when GET /git/ref/heads/<head> finds no such branch.
+// baseBranch="" resolves to the repo's default branch via the
+// repository endpoint.
+func (c *Committer) ensureHeadBranch(ctx context.Context, baseBranch, headBranch string) error {
+	_, resp, err := c.REST.Get(ctx, c.exactRefPath(headBranch), nil)
+	if err != nil {
+		return wrapRetryable(err, resp)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("look up branch %q: status %d", headBranch, resp.StatusCode)
+	}
 	resolvedBase, err := c.resolveBaseBranch(ctx, baseBranch)
 	if err != nil {
 		return err
@@ -351,7 +540,7 @@ func (c *Committer) createBranchFromBase(ctx context.Context, baseBranch, headBr
 		"ref": "refs/heads/" + headBranch,
 		"sha": baseSHA,
 	})
-	_, resp, err := c.REST.Post(ctx, fmt.Sprintf("/repos/%s/%s/git/refs", c.RepoOwner, c.RepoName), body, nil)
+	_, resp, err = c.REST.Post(ctx, fmt.Sprintf("/repos/%s/%s/git/refs", c.RepoOwner, c.RepoName), body, nil)
 	if err != nil {
 		return wrapRetryable(err, resp)
 	}
@@ -389,8 +578,7 @@ func (c *Committer) resolveBaseBranch(ctx context.Context, baseBranch string) (s
 
 // fetchBranchSHA returns the object SHA at the tip of branch.
 func (c *Committer) fetchBranchSHA(ctx context.Context, branch string) (string, error) {
-	path := fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", c.RepoOwner, c.RepoName, branch)
-	body, resp, err := c.REST.Get(ctx, path, nil)
+	body, resp, err := c.REST.Get(ctx, c.exactRefPath(branch), nil)
 	if err != nil {
 		return "", wrapRetryable(err, resp)
 	}
@@ -413,36 +601,42 @@ func (c *Committer) fetchBranchSHA(ctx context.Context, branch string) (string, 
 
 // fetchPreviousSHAOnBranch is like fetchPreviousSHA but pins the
 // branch explicitly (used by the pull-request path where the file
-// lookup must target the freshly-created head branch, not the
+// lookup targets the base branch or the run's head branch, not the
 // configured committer_branch).
-func (c *Committer) fetchPreviousSHAOnBranch(ctx context.Context, branch string) (string, error) {
-	path := fmt.Sprintf("/repos/%s/%s/contents/%s?ref=%s",
-		c.RepoOwner, c.RepoName, c.Filename, branch)
-	body, resp, err := c.REST.Get(ctx, path, nil)
+func (c *Committer) fetchPreviousSHAOnBranch(ctx context.Context, branch string) (string, bool, error) {
+	body, resp, err := c.REST.Get(ctx, c.contentsPath(branch), nil)
 	if err != nil {
-		return "", wrapRetryable(err, resp)
+		return "", false, wrapRetryable(err, resp)
 	}
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		return "", nil
+		return "", false, nil
 	}
 	if resp == nil || resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetch previous on %s: status %d", branch, statusOf(resp))
+		return "", false, fmt.Errorf("fetch previous on %s: status %d", branch, statusOf(resp))
 	}
-	var doc struct {
-		SHA string `json:"sha"`
-	}
+	var doc previousFile
 	if jerr := json.Unmarshal(body, &doc); jerr != nil {
-		return "", fmt.Errorf("decode contents on %s: %w", branch, jerr)
+		return "", false, fmt.Errorf("decode contents on %s: %w", branch, jerr)
 	}
-	return doc.SHA, nil
+	return doc.SHA, doc.holds(c.Body), nil
 }
 
-// createPullRequest issues POST /repos/.../pulls and returns the PR
-// number + URL.
-func (c *Committer) createPullRequest(ctx context.Context, baseBranch, headBranch string) (int, string, error) {
+// pullRequest is the part of a pull request response the committer
+// reads.
+type pullRequest struct {
+	Number  int    `json:"number"`
+	HTMLURL string `json:"html_url"`
+}
+
+// createPullRequest issues POST /repos/.../pulls and returns the
+// created pull request. When GitHub refuses it because a pull request
+// from headBranch is already open, it returns that one instead; when
+// headBranch has no commits over the base, it returns nil, as there is
+// nothing to propose or merge.
+func (c *Committer) createPullRequest(ctx context.Context, baseBranch, headBranch string) (*pullRequest, error) {
 	resolvedBase, err := c.resolveBaseBranch(ctx, baseBranch)
 	if err != nil {
-		return 0, "", err
+		return nil, err
 	}
 	title := firstLineOf(c.Message)
 	body, _ := json.Marshal(map[string]any{
@@ -454,19 +648,45 @@ func (c *Committer) createPullRequest(ctx context.Context, baseBranch, headBranc
 	})
 	respBody, resp, err := c.REST.Post(ctx, fmt.Sprintf("/repos/%s/%s/pulls", c.RepoOwner, c.RepoName), body, nil)
 	if err != nil {
-		return 0, "", wrapRetryable(err, resp)
+		return nil, wrapRetryable(err, resp)
 	}
-	if resp == nil || resp.StatusCode != http.StatusCreated {
-		return 0, "", fmt.Errorf("create PR: status %d", statusOf(resp))
+	// GitHub names the reason of a refusal only in the response's
+	// messages, which upstream matches the same way.
+	refused := resp.StatusCode == http.StatusUnprocessableEntity
+	switch {
+	case resp.StatusCode == http.StatusCreated:
+		var pull pullRequest
+		if jerr := json.Unmarshal(respBody, &pull); jerr != nil {
+			return nil, fmt.Errorf("decode PR response: %w", jerr)
+		}
+		return &pull, nil
+	case refused && bytes.Contains(respBody, []byte("A pull request already exists")):
+		return c.findOpenPullRequest(ctx, resolvedBase, headBranch)
+	case refused && bytes.Contains(respBody, []byte("No commits between")):
+		return nil, nil
 	}
-	var doc struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
+	return nil, fmt.Errorf("create PR: status %d", resp.StatusCode)
+}
+
+// findOpenPullRequest returns the open pull request from headBranch to
+// base.
+func (c *Committer) findOpenPullRequest(ctx context.Context, base, headBranch string) (*pullRequest, error) {
+	query := url.Values{"head": {c.RepoOwner + ":" + headBranch}, "base": {base}, "state": {"open"}}
+	body, resp, err := c.REST.Get(ctx, fmt.Sprintf("/repos/%s/%s/pulls?%s", c.RepoOwner, c.RepoName, query.Encode()), nil)
+	if err != nil {
+		return nil, wrapRetryable(err, resp)
 	}
-	if jerr := json.Unmarshal(respBody, &doc); jerr != nil {
-		return 0, "", fmt.Errorf("decode PR response: %w", jerr)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("list open PRs from %s: status %d", headBranch, resp.StatusCode)
 	}
-	return doc.Number, doc.HTMLURL, nil
+	var pulls []pullRequest
+	if jerr := json.Unmarshal(body, &pulls); jerr != nil {
+		return nil, fmt.Errorf("decode PR list: %w", jerr)
+	}
+	if len(pulls) == 0 {
+		return nil, fmt.Errorf("a pull request from %s already exists, but none from it to %s is open", headBranch, base)
+	}
+	return &pulls[0], nil
 }
 
 // mergePullRequest issues PUT /repos/.../pulls/{n}/merge with the
@@ -485,6 +705,23 @@ func (c *Committer) mergePullRequest(ctx context.Context, prNumber int, method s
 		return fmt.Errorf("merge PR #%d (%s): status %d", prNumber, method, statusOf(resp))
 	}
 	return nil
+}
+
+// deleteHeadBranch removes the merged pull request's head branch. A
+// branch already gone, as the repository's automatic deletion of head
+// branches removes it, is not an error.
+func (c *Committer) deleteHeadBranch(ctx context.Context, headBranch string) error {
+	body, resp, err := c.REST.Delete(ctx, c.refPath(headBranch), nil)
+	if err != nil {
+		return wrapRetryable(err, resp)
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if resp.StatusCode == http.StatusUnprocessableEntity && bytes.Contains(bytes.ToLower(body), []byte("reference does not exist")) {
+		return nil
+	}
+	return fmt.Errorf("delete branch %q: status %d", headBranch, resp.StatusCode)
 }
 
 // firstLineOf returns the first non-empty line of s (used for PR title).

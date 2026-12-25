@@ -1,8 +1,25 @@
 package plugins
 
 import (
-	"fmt"
+	"context"
 	"log/slog"
+)
+
+// Skipped reasons shared by every plugin. A plugin sets one of these as
+// its Result.SkippedReason, so a skip reads the same whichever plugin
+// reports it.
+const (
+	// SkipReasonDisabled: the plugin's plugin_<slug> gate is off.
+	SkipReasonDisabled = "plugin disabled"
+	// SkipReasonOrganization: the plugin supports user accounts only
+	// and the rendered login is an organization ([RequireUserAccount]).
+	SkipReasonOrganization = "not applicable to organizations"
+	// SkipReasonRepository: the plugin does not support the repository
+	// template ([RequireUserMode]).
+	SkipReasonRepository = "not applicable to repositories"
+	// SkipReasonNotRepository: the plugin supports the repository
+	// template only ([RequireRepoMode]).
+	SkipReasonNotRepository = "only applicable to repositories"
 )
 
 // ModeGate centralizes the "plugin X only supports account-mode Y"
@@ -16,21 +33,23 @@ import (
 // samples for 14 of the 19 adopted plugins (e.g. an
 // `--template repository --plugin plugin_achievements=yes` render that
 // was byte-identical to the plain `--template repository` chrome).
-// The mode gate surfaces this state to operators by emitting a single
-// WARN line and to downstream renderers by returning a descriptive
-// Skipped reason the partial can display verbatim.
+// The mode gate surfaces this state to operators with one log line and
+// to downstream renderers with one of the constant SkipReason* values.
 //
-// The two helpers (RequireUserMode / RequireRepoMode) do not know
-// the concrete Result struct — every plugin has its own — so they
-// return (reason, skip). The plugin maps the reason into its own
-// Result.SkippedReason field and returns from Run().
+// The helpers (RequireUserMode / RequireRepoMode / RequireUserAccount)
+// do not know the concrete Result struct — every plugin has its own —
+// so they return (reason, skip). The plugin maps the reason into its
+// own Result.SkippedReason field and returns from Run().
 
-// RequireUserMode returns a descriptive Skipped reason and skip=true
+// RequireUserMode returns SkipReasonRepository and skip=true
 // when the engine populated Data.Repo (i.e. we are rendering the
 // repository template), since plugins that aggregate per-user signals
 // have nothing meaningful to compute against a single repository.
-// The helper logs one WARN line via pc.Logger (or slog.Default when
-// Logger is nil) so operators see the mode mismatch in CI logs.
+// Call it after the plugin's disabled check: an enabled plugin the
+// template cannot serve is a configuration mistake, so the helper logs
+// one WARN line via pc.Logger (or slog.Default when Logger is nil), as
+// [RequireUserAccount] does. It records no error, so the run does not
+// fail on it.
 //
 // slug must be the canonical plugin name (e.g. "achievements"). The
 // caller passes its own Name constant.
@@ -41,46 +60,82 @@ import (
 //	    return &Result{Skipped: true, SkippedReason: reason}, nil
 //	}
 func RequireUserMode(pc *PluginContext, slug string) (string, bool) {
-	if pc == nil || pc.Data == nil {
-		return "", false
-	}
 	if pc.Data.RepoRef() == nil {
 		return "", false
 	}
-	reason := fmt.Sprintf(
-		"plugin %s is only supported in user mode (current mode: repository)",
-		slug,
-	)
-	loggerFor(pc).Warn(reason, "plugin", slug, "mode", "repository", "supported", "user")
-	return reason, true
+	loggerFor(pc).Warn(SkipReasonRepository, "plugin", slug, "mode", "repository", "supported", "user")
+	return SkipReasonRepository, true
 }
 
-// RequireRepoMode is the mirror of RequireUserMode: it returns a
-// descriptive Skipped reason and skip=true when the engine did NOT
+// RequireRepoMode is the mirror of RequireUserMode: it returns
+// SkipReasonNotRepository and skip=true when the engine did NOT
 // populate Data.Repo (i.e. we are rendering the classic / user
 // template) for a plugin that only has meaning against a single
 // repository (today: contributors).
 func RequireRepoMode(pc *PluginContext, slug string) (string, bool) {
-	if pc == nil || pc.Data == nil {
-		return "", false
-	}
 	if pc.Data.RepoRef() != nil {
 		return "", false
 	}
-	reason := fmt.Sprintf(
-		"plugin %s is only supported in repository mode (current mode: user)",
-		slug,
-	)
-	loggerFor(pc).Warn(reason, "plugin", slug, "mode", "user", "supported", "repository")
-	return reason, true
+	loggerFor(pc).Warn(SkipReasonNotRepository, "plugin", slug, "mode", "user", "supported", "repository")
+	return SkipReasonNotRepository, true
+}
+
+// RequireUserAccount returns SkipReasonOrganization and skip=true when
+// the rendered login is an organization ([IsOrganization]), for a
+// plugin whose data exists for user accounts only. Call it after the
+// plugin's disabled check: an enabled plugin the account cannot serve
+// is a configuration mistake, so it logs one WARN line. It records no
+// error, so the run does not fail on it.
+func RequireUserAccount(ctx context.Context, pc *PluginContext, slug string) (string, bool) {
+	logger := loggerFor(pc)
+	if !IsOrganization(ctx, pc.Provider, logger) {
+		return "", false
+	}
+	logger.Warn(SkipReasonOrganization, "plugin", slug, "account", "organization", "supported", "user")
+	return SkipReasonOrganization, true
 }
 
 // loggerFor returns pc.Logger when non-nil, falling back to
-// slog.Default(). Plugins do not always carry a logger in tests, so
-// the mode gate must not nil-panic.
+// slog.Default().
 func loggerFor(pc *PluginContext) *slog.Logger {
-	if pc != nil && pc.Logger != nil {
+	if pc.Logger != nil {
 		return pc.Logger
 	}
 	return slog.Default()
+}
+
+// RendersTokenOwner reports whether the rendered login is the user the
+// token belongs to. Then the fields GitHub gives about the
+// token's owner (viewerHasStarred, viewerSubscription, ...) describe
+// the rendered user. It reads provider's memoized profile and reports
+// false when there is no provider or the lookup failed.
+func RendersTokenOwner(ctx context.Context, provider Provider) bool {
+	if provider == nil {
+		return false
+	}
+	prof, err := provider.Profile(ctx)
+	if err != nil || prof == nil {
+		return false
+	}
+	return prof.Kind == ProfileKindUser && prof.User != nil && prof.User.OwnsToken
+}
+
+// IsOrganization reports whether the rendered login is known to be an
+// organization. It reads provider's memoized profile; when there is no
+// provider, or that lookup failed (logged as a warning to logger, or
+// slog.Default() when nil), it reports false, treating the login as a
+// user as the engine does, so user plugins still run their own queries.
+func IsOrganization(ctx context.Context, provider Provider, logger *slog.Logger) bool {
+	if provider == nil {
+		return false
+	}
+	prof, err := provider.Profile(ctx)
+	if err != nil {
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("profile lookup failed; treating the login as a user", "err", err)
+		return false
+	}
+	return prof != nil && prof.Kind == ProfileKindOrganization
 }

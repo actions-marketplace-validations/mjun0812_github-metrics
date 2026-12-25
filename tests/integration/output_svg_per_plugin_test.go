@@ -16,28 +16,31 @@
 //     covers repository-mode end-to-end. A follow-up PR will add a
 //     per-plugin golden for repository-mode plugins.
 //
-//   - topics: uses HTML scraping (https://github.com/stars/{user}/topics)
-//     via a Navigator interface seam. Included below using a fake Navigator
-//     that returns an empty list so the partial renders the empty state.
+//   - topics: uses HTML scraping (https://github.com/stars/{user}/topics).
+//     Included below with an HTTP client that serves a page listing no
+//     topics, so the partial renders the empty state.
 //
-//   - starlists: uses GraphQL UserLists via a Navigator seam. Included
-//     below using a fake Navigator injected via starlists.NavigatorKey.
+//   - starlists: uses GraphQL UserLists. Included below with a fixture
+//     that lists no starlists.
 package integration_test
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mjun0812/github-metrics/internal/engine"
-	"github.com/mjun0812/github-metrics/internal/plugins/achievements"
-	"github.com/mjun0812/github-metrics/internal/plugins/calendar"
-	"github.com/mjun0812/github-metrics/internal/plugins/header"
-	"github.com/mjun0812/github-metrics/internal/plugins/stargazers"
-	"github.com/mjun0812/github-metrics/internal/plugins/starlists"
-	"github.com/mjun0812/github-metrics/internal/plugins/stars"
-	"github.com/mjun0812/github-metrics/internal/plugins/topics"
+	"github.com/mjun0812/github-metrics/internal/httpx"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/achievements"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/calendar"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/header"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/stargazers"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/starlists"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/stars"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/topics"
 	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 
@@ -45,23 +48,21 @@ import (
 	_ "github.com/mjun0812/github-metrics/internal/templates/classic"
 )
 
-// fakeTopicsNavigator is a test double for the topics.Navigator interface.
-type fakeTopicsNavigator struct{}
+// emptyStarsPageTransport answers every request with an HTML page
+// that lists no topics.
+type emptyStarsPageTransport struct{}
 
-func (f *fakeTopicsNavigator) Fetch(_ context.Context, _ string) ([]topics.Topic, error) {
-	return []topics.Topic{}, nil
+func (emptyStarsPageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+		Body:       io.NopCloser(strings.NewReader("<!DOCTYPE html><html><body></body></html>")),
+		Request:    req,
+	}, nil
 }
 
-// fakeStarlistsNavigator is a test double for the starlists.Navigator interface.
-type fakeStarlistsNavigator struct{}
-
-func (f *fakeStarlistsNavigator) FetchLists(_ context.Context, _ string) ([]starlists.Starlist, error) {
-	return []starlists.Starlist{}, nil
-}
-
-func (f *fakeStarlistsNavigator) FetchRepos(_ context.Context, _ string) ([]string, error) {
-	return []string{}, nil
-}
+// emptyUserLists is a UserLists response with no lists.
+const emptyUserLists = `{"data":{"user":{"lists":{"totalCount": 0, "nodes": []}}}}`
 
 type perPluginCase struct {
 	name        string
@@ -72,8 +73,11 @@ type perPluginCase struct {
 	// (activity, habits, repositories, traffic). Leaving it
 	// nil signals a pure GraphQL test and skips REST wiring entirely so
 	// the activity default events handler is not registered either.
-	restSetup  func(*mocks.RESTMux)
-	goldenPath string
+	restSetup func(*mocks.RESTMux)
+	// httpTransport, when set, answers the plain HTTP client in place
+	// of the pixel image transport.
+	httpTransport http.RoundTripper
+	goldenPath    string
 }
 
 var perPluginCases = []perPluginCase{
@@ -96,7 +100,12 @@ var perPluginCases = []perPluginCase{
 			"chrome_community":    true,
 			"chrome_repositories": true,
 		},
-		fixtures:   map[string]string{},
+		// The deferred fixups that leave the owner out of the
+		// repository totals find nothing to remove.
+		fixtures: map[string]string{
+			"UserWatching":     `{"data":{"user":{"watching":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}`,
+			"UserStarredNames": `{"data":{"user":{"starredRepositories":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}`,
+		},
 		goldenPath: "classic/plugin-base.svg",
 	},
 	{
@@ -127,10 +136,10 @@ var perPluginCases = []perPluginCase{
 		name: "repositories",
 		slug: "repositories",
 		fixtures: map[string]string{
-			"ViewerPinnedItems": `{"data":{"viewer":{"pinnedItems":{"totalCount":0,"nodes":[]}}}}`,
+			"UserPinnedItems": `{"data":{"user":{"pinnedItems":{"nodes":[]}}}}`,
 		},
 		extraInputs: map[string]any{
-			"plugin_repositories_pinned": "yes",
+			"plugin_repositories_pinned": 6,
 		},
 		restSetup: func(m *mocks.RESTMux) {
 			// repositories.starred fetches /users/{login}/starred when enabled
@@ -158,7 +167,10 @@ var perPluginCases = []perPluginCase{
 		name: "stargazers",
 		slug: "stargazers",
 		fixtures: map[string]string{
-			"OwnerStargazersRepos": `{"data":{"repositoryOwner":{"__typename":"User","repositories":{"totalCount":0,"nodes":[]}}}}`,
+			"RepositoriesStargazers": `{"data":{"nodes":[
+				{"__typename":"Repository","id":"R_kgDOA","stargazers":{"totalCount":75,"pageInfo":{"hasNextPage":false,"endCursor":null},"edges":[]}},
+				{"__typename":"Repository","id":"R_kgDOB","stargazers":{"totalCount":75,"pageInfo":{"hasNextPage":false,"endCursor":null},"edges":[]}}
+			]}}`,
 		},
 		goldenPath: "classic/plugin-stargazers.svg",
 	},
@@ -168,10 +180,8 @@ var perPluginCases = []perPluginCase{
 		extraInputs: map[string]any{
 			// extras.metrics.run.puppeteer.scrapping must be enabled for starlists to run
 			"extras.metrics.run.puppeteer.scrapping": "yes",
-			// inject test-seam Navigator instead of hitting GraphQL
-			starlists.NavigatorKey: &fakeStarlistsNavigator{},
 		},
-		fixtures:   map[string]string{},
+		fixtures:   map[string]string{"UserLists": emptyUserLists},
 		goldenPath: "classic/plugin-starlists.svg",
 	},
 	{
@@ -180,17 +190,16 @@ var perPluginCases = []perPluginCase{
 		extraInputs: map[string]any{
 			// extras.metrics.run.puppeteer.scrapping must be enabled for topics to run
 			"extras.metrics.run.puppeteer.scrapping": "yes",
-			// inject test-seam Navigator instead of scraping github.com
-			topics.NavigatorKey: &fakeTopicsNavigator{},
 		},
-		fixtures:   map[string]string{},
-		goldenPath: "classic/plugin-topics.svg",
+		fixtures:      map[string]string{},
+		httpTransport: emptyStarsPageTransport{},
+		goldenPath:    "classic/plugin-topics.svg",
 	},
 	{
 		name:     "traffic",
 		slug:     "traffic",
 		fixtures: map[string]string{},
-		restSetup: func(m *mocks.RESTMux) {
+		restSetup: func(mux *mocks.RESTMux) {
 			// traffic checks `repo` scope via REST.Scopes() → HEAD /.
 			// The header MUST be built via http.Header.Set so the key is
 			// canonicalised ("X-Oauth-Scopes"); a raw map literal with the
@@ -198,13 +207,13 @@ var perPluginCases = []perPluginCase{
 			// http.Header.Get and the plugin would (wrongly) Skip.
 			scopeHdr := http.Header{}
 			scopeHdr.Set("X-OAuth-Scopes", "repo")
-			m.OnHeader("/", 200, `{}`, scopeHdr)
+			mux.OnHeader("/", 200, `{}`, scopeHdr)
 			// traffic fetches views for every repo in Computed.RepositoryList.
 			// The base fixture (user_repositories_250) has octocat/alpha and
 			// octocat/beta. Distinct non-zero counts exercise the aggregate
 			// line, per-repo rows, and the descending-by-views ordering.
-			m.OnBody("/repos/octocat/alpha/traffic/views", 200, `{"count":50,"uniques":10}`)
-			m.OnBody("/repos/octocat/beta/traffic/views", 200, `{"count":1200,"uniques":40}`)
+			mux.OnBody("/repos/octocat/alpha/traffic/views", 200, `{"count":50,"uniques":10}`)
+			mux.OnBody("/repos/octocat/beta/traffic/views", 200, `{"count":1200,"uniques":40}`)
 		},
 		goldenPath: "classic/plugin-traffic.svg",
 	},
@@ -218,18 +227,6 @@ func TestComputeSVG_PerPluginGolden(t *testing.T) {
 			t.Parallel()
 
 			engine.SetVersionForTest(t, "test-version")
-			// Anchor every package-level clock so byte-stable goldens
-			// do not drift across years. Each plugin owns its own
-			// nowFunc (intentional — they have different semantics);
-			// see internal/plugins/{achievements,calendar,header,stargazers,stars}.
-			fixedNow := func() time.Time {
-				return time.Date(2026, 1, 14, 0, 0, 0, 0, time.UTC)
-			}
-			t.Cleanup(achievements.SetNowForTest(fixedNow))
-			t.Cleanup(calendar.SetNowForTest(fixedNow))
-			t.Cleanup(header.SetNowForTest(fixedNow))
-			t.Cleanup(stargazers.SetNowForTest(fixedNow))
-			t.Cleanup(stars.SetNowForTest(fixedNow))
 
 			fixtures := map[string]string{
 				"User":             userOctocat,
@@ -244,6 +241,12 @@ func TestComputeSVG_PerPluginGolden(t *testing.T) {
 				deps, _ = newEngineDepsWithREST(t, "octocat", fixtures, tc.restSetup)
 			} else {
 				deps, _ = newEngineDeps(t, fixtures)
+			}
+			// Anchor the clock so byte-stable goldens do not drift
+			// across years.
+			deps.Now = mocks.FixedClock(time.Date(2026, 1, 14, 0, 0, 0, 0, time.UTC))
+			if tc.httpTransport != nil {
+				deps.HTTPClient = httpx.New(httpx.Options{Transport: tc.httpTransport, DisableRetries: true})
 			}
 
 			inputs := map[string]any{

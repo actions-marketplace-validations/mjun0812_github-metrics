@@ -62,34 +62,23 @@ type Language struct {
 // Run issues a single GraphQL call to fetch the user's most recently
 // starred repositories (Limit defaults to 4).
 func (p *starsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
+	// Per the contract a plugin runs only when plugin_<name> is truthy.
+	// Engine glue does not gate today, so each plugin self-gates.
+	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
+		return &Result{Skipped: true, SkippedReason: plugins.SkipReasonDisabled, List: []StarredRepo{}}, nil
 	}
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		return &Result{Skipped: true, SkippedReason: reason, List: []StarredRepo{}}, nil
 	}
-	// Per the contract a plugin runs only when plugin_<name> is truthy.
-	// Engine glue does not gate today, so each plugin self-gates.
-	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
-		return &Result{Skipped: true, SkippedReason: "plugin disabled", List: []StarredRepo{}}, nil
-	}
-	if pc.GraphQL == nil {
-		return &Result{Skipped: true, SkippedReason: "GraphQL client unavailable", List: []StarredRepo{}}, nil
+	// Organizations cannot star repositories.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
+		return &Result{Skipped: true, SkippedReason: reason, List: []StarredRepo{}}, nil
 	}
 	login := pluginutil.LoginFromInputs(pc.Inputs)
 	if login == "" {
 		return &Result{Skipped: true, SkippedReason: "no login", List: []StarredRepo{}}, nil
 	}
-	limit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_stars_limit", 4)
-	if limit <= 0 {
-		limit = 4
-	}
-	// GitHub's GraphQL connections reject first > 100 with
-	// EXCESSIVE_PAGINATION, which fails the entire query and blanks
-	// the section, so clamp to the 100 ceiling (#472).
-	if limit > 100 {
-		limit = 100
-	}
+	limit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_stars_limit")
 
 	resp, err := pc.GraphQL.UserStarredRepositories(ctx, login, limit)
 	if err != nil {
@@ -99,12 +88,16 @@ func (p *starsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, 
 		return &Result{List: []StarredRepo{}, Limit: limit}, nil
 	}
 
+	hidePrivate := pluginutil.HidePrivate(pc.Inputs)
 	list := make([]StarredRepo, 0, len(resp.User.StarredRepositories.Edges))
 	for _, edge := range resp.User.StarredRepositories.Edges {
 		if edge == nil || edge.Node == nil {
 			continue
 		}
 		node := edge.Node
+		if hidePrivate && node.IsPrivate {
+			continue
+		}
 		desc := ""
 		if node.Description != nil {
 			desc = *node.Description

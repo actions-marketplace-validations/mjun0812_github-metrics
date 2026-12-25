@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mjun0812/github-metrics/internal/metadata"
 )
 
 // TestRenderPluginPage_CoreOmitsSampleImage — `core` has no standalone
@@ -12,7 +14,7 @@ import (
 // plugin-core.svg image and SHOULD include the canonical no-output notice.
 func TestRenderPluginPage_CoreOmitsSampleImage(t *testing.T) {
 	t.Parallel()
-	meta := pluginMetadata{Name: "core", Description: "Global configuration and options"}
+	meta := metadata.Plugin{Name: "core", Description: "Global configuration and options"}
 	got := renderPluginPage("core", meta, nil, nil)
 	if strings.Contains(got, "plugin-core.svg") {
 		t.Errorf("core page must not reference plugin-core.svg sample image:\n%s", got)
@@ -27,11 +29,11 @@ func TestRenderPluginPage_CoreOmitsSampleImage(t *testing.T) {
 // usage snippet.
 func TestRenderPluginPage_HasRequiredSections(t *testing.T) {
 	t.Parallel()
-	meta := pluginMetadata{
+	meta := metadata.Plugin{
 		Name:        "languages",
 		Description: "Display language usage across repositories.",
-		Inputs: map[string]pluginInput{
-			"plugin_languages": {Description: "Enable languages plugin", Type: "boolean", Default: false},
+		Inputs: map[string]metadata.Input{
+			"plugin_languages": {Description: "Enable languages plugin", Type: "boolean", Default: "no"},
 		},
 	}
 	got := renderPluginPage("languages", meta, []string{"plugin_languages"}, nil)
@@ -116,7 +118,7 @@ func TestRenderPluginPageLocale_PreservesHumanZones(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			meta := pluginMetadata{Name: "languages", Description: "desc"}
+			meta := metadata.Plugin{Name: "languages", Description: "desc"}
 			got := renderPluginPageLocale("languages", meta, nil, []byte(tc.existing), tc.strs)
 			for _, want := range tc.want {
 				if !strings.Contains(got, want) {
@@ -138,7 +140,7 @@ func TestRenderPluginPageLocale_PreservesHumanZones(t *testing.T) {
 // with a TODO placeholder.
 func TestRenderPluginPage_SkipsEmptySections(t *testing.T) {
 	t.Parallel()
-	meta := pluginMetadata{Name: "habits", Description: "habits desc"}
+	meta := metadata.Plugin{Name: "habits", Description: "habits desc"}
 	got := renderPluginPage("habits", meta, nil, nil)
 	if strings.Contains(got, "<!-- TODO:") {
 		t.Errorf("TODO placeholder should not be emitted:\n%s", got)
@@ -155,7 +157,7 @@ func TestRenderPluginPage_SkipsEmptySections(t *testing.T) {
 // references every adopted slug exactly once, in alphabetical order.
 func TestRenderGallery_AllSlugsLinkedAlphabetically(t *testing.T) {
 	t.Parallel()
-	got := renderGallery()
+	got := renderGallery("")
 	for _, s := range adoptedSlugs {
 		if !strings.Contains(got, sampleImageBase(s)+".svg") {
 			t.Errorf("gallery missing image for slug %q", s)
@@ -190,14 +192,14 @@ table
 
 ## Output formats
 `
-	once, err := mergeReadme(readme, renderGallery())
+	once, err := mergeReadme(readme, renderGallery(""))
 	if err != nil {
 		t.Fatalf("first merge: %v", err)
 	}
 	if !strings.Contains(once, galleryMarkerStart) || !strings.Contains(once, galleryMarkerEnd) {
 		t.Errorf("gallery markers missing after merge:\n%s", once)
 	}
-	twice, err := mergeReadme(once, renderGallery())
+	twice, err := mergeReadme(once, renderGallery(""))
 	if err != nil {
 		t.Fatalf("second merge: %v", err)
 	}
@@ -206,24 +208,20 @@ table
 	}
 }
 
-// TestApplyTranslation_MergesDescriptionAndInputs verifies the JA
-// overlay merge: description and per-input description are pulled from
-// the overlay when present; unmodified fields fall through to the
-// base. Overlay entries for non-existent inputs are now rejected as
-// translator typos — see TestApplyTranslation_UnknownInputIsError.
 func TestApplyTranslation_MergesDescriptionAndInputs(t *testing.T) {
 	t.Parallel()
-	base := pluginMetadata{
+	base := metadata.Plugin{
 		Description: "English description",
-		Inputs: map[string]pluginInput{
-			"a": {Description: "English A", Type: "boolean", Default: false},
-			"b": {Description: "English B", Type: "number", Default: 5},
+		Inputs: map[string]metadata.Input{
+			"a": {Description: "English A", Type: "boolean", Default: "no"},
+			"b": {Description: "English B", Type: "number", Default: "5"},
 		},
 	}
-	overlay := pluginMetadata{
+	overlay := metadata.Plugin{
 		Description: "日本語の説明",
-		Inputs: map[string]pluginInput{
+		Inputs: map[string]metadata.Input{
 			"a": {Description: "日本語 A"},
+			"b": {Description: "日本語 B"},
 		},
 	}
 	got, err := applyTranslation(base, overlay)
@@ -240,36 +238,42 @@ func TestApplyTranslation_MergesDescriptionAndInputs(t *testing.T) {
 	if got.Inputs["a"].Type != "boolean" {
 		t.Errorf("input a type dropped: %q", got.Inputs["a"].Type)
 	}
-	// Input b was not in overlay — must keep English text.
-	if got.Inputs["b"].Description != "English B" {
+
+	if got.Inputs["b"].Description != "日本語 B" {
 		t.Errorf("input b description clobbered: %q", got.Inputs["b"].Description)
 	}
 }
 
-// TestApplyTranslation_UnknownInputIsError guards SHOULD FIX #1 (map-key
-// leg): an overlay entry for an input slug that does not exist in the
-// base is treated as a translator typo. Silently dropping it would ship
-// JA pages missing the intended translation without any warning — the
-// exact fail-silent trap the review flagged.
+func TestApplyTranslation_RequiresLocalizedNotes(t *testing.T) {
+	t.Parallel()
+	overlay := metadata.Plugin{Description: "説明", Inputs: map[string]metadata.Input{"example": {Description: "設定"}}}
+	for _, input := range []metadata.Input{{Warning: "new warning"}, {Zero: "new behaviour"}} {
+		base := metadata.Plugin{Inputs: map[string]metadata.Input{"example": input}}
+		if _, err := applyTranslation(base, overlay); err == nil || !strings.Contains(err.Error(), "example") {
+			t.Errorf("expected untranslated note error for example, got %v", err)
+		}
+	}
+}
+
 func TestApplyTranslation_UnknownInputIsError(t *testing.T) {
 	t.Parallel()
-	base := pluginMetadata{
+	base := metadata.Plugin{
 		Description: "English",
-		Inputs: map[string]pluginInput{
+		Inputs: map[string]metadata.Input{
 			"plugin_languages": {Description: "Enable", Type: "boolean"},
 		},
 	}
-	overlay := pluginMetadata{
-		Inputs: map[string]pluginInput{
-			// Typo — intended `plugin_languages`.
-			"pluin_languages": {Description: "有効化"},
+	overlay := metadata.Plugin{
+		Inputs: map[string]metadata.Input{
+			// An input the base does not declare, as a typo would give.
+			"plugin_unknown": {Description: "有効化"},
 		},
 	}
 	_, err := applyTranslation(base, overlay)
 	if err == nil {
 		t.Fatalf("expected error for unknown overlay input, got nil")
 	}
-	if !strings.Contains(err.Error(), "pluin_languages") {
+	if !strings.Contains(err.Error(), "plugin_unknown") {
 		t.Errorf("error should name the offending key, got: %v", err)
 	}
 }
@@ -280,11 +284,11 @@ func TestApplyTranslation_UnknownInputIsError(t *testing.T) {
 // English headings.
 func TestRenderPluginPageLocale_JAUsesTranslatedHeadings(t *testing.T) {
 	t.Parallel()
-	meta := pluginMetadata{
+	meta := metadata.Plugin{
 		Name:        "languages",
 		Description: "日本語の説明",
-		Inputs: map[string]pluginInput{
-			"plugin_languages": {Description: "有効化", Type: "boolean", Default: false},
+		Inputs: map[string]metadata.Input{
+			"plugin_languages": {Description: "有効化", Type: "boolean", Default: "no"},
 		},
 	}
 	got := renderPluginPageLocale("languages", meta, []string{"plugin_languages"}, nil, jaStrings)
@@ -315,11 +319,6 @@ func TestRenderPluginPageLocale_JAUsesTranslatedHeadings(t *testing.T) {
 	}
 }
 
-// TestGeneratePluginPage_JAOverlay drives generatePluginPage for the JA
-// locale against a temporary repo layout. A page is written only when a
-// content-bearing overlay exists; an absent or content-empty overlay is
-// skipped without error ("half-translated is worse than none"), and a
-// mis-spelled key or malformed YAML fails loudly naming the source file.
 func TestGeneratePluginPage_JAOverlay(t *testing.T) {
 	t.Parallel()
 	const baseYAML = "name: test\ndescription: |\n  English description.\ninputs:\n  plugin_x:\n    description: |\n      Enable\n    type: boolean\n    default: no\n"
@@ -331,13 +330,16 @@ func TestGeneratePluginPage_JAOverlay(t *testing.T) {
 		wantPage bool
 		wantBody []string
 	}{
-		{name: "absent overlay is skipped"},
-		{name: "comment-only overlay is skipped", overlay: ptr("# TODO: translate\n\n")},
+		{name: "missing file", wantErr: []string{"metadata_ja.yml"}},
+		{name: "empty file", overlay: ptr("# TODO\n"), wantErr: []string{"metadata_ja.yml"}},
+		{name: "missing intro", overlay: ptr("description: ' '"), wantErr: []string{"metadata_ja.yml", "plugin description"}},
+		{name: "missing input", overlay: ptr("description: 説明"), wantErr: []string{"metadata_ja.yml", "plugin_x"}},
+		{name: "empty input", overlay: ptr("description: 説明\ninputs:\n  plugin_x:\n    description: ' '"), wantErr: []string{"metadata_ja.yml", "plugin_x"}},
 		{
-			name:    "typoed top-level key errors",
-			overlay: ptr("descripton: |\n  日本語の説明。\n"),
+			name:    "unknown top-level key errors",
+			overlay: ptr("summary: |\n  日本語の説明。\n"),
 			// The error must name the offending key and the source file.
-			wantErr: []string{"descripton", "metadata_ja.yml"},
+			wantErr: []string{"summary", "metadata_ja.yml"},
 		},
 		{
 			name:    "malformed YAML errors",
@@ -385,15 +387,15 @@ func TestGeneratePluginPage_JAOverlay(t *testing.T) {
 				t.Fatalf("generatePluginPage(ja): %v", err)
 			}
 
-			body, readErr := os.ReadFile(filepath.Join(root, "docs", "plugins", "x_ja.md"))
+			body, readErr := os.ReadFile(filepath.Join(root, "docs", "plugins", "x.ja.md"))
 			if !tc.wantPage {
 				if !os.IsNotExist(readErr) {
-					t.Errorf("expected no _ja.md file, read err: %v", readErr)
+					t.Errorf("expected no .ja.md file, read err: %v", readErr)
 				}
 				return
 			}
 			if readErr != nil {
-				t.Fatalf("read _ja.md: %v", readErr)
+				t.Fatalf("read .ja.md: %v", readErr)
 			}
 			for _, w := range tc.wantBody {
 				if !strings.Contains(string(body), w) {
@@ -412,24 +414,164 @@ func ptr(s string) *string { return &s }
 
 func TestFormatInputRow_Inherits(t *testing.T) {
 	t.Parallel()
-	in := pluginInput{Description: "Skipped repositories\n\nMore detail.", Type: "array", Inherits: "repositories_skipped"}
+	in := metadata.Input{Description: "Skipped repositories\n\nMore detail.", Type: "array", Inherits: "repositories_skipped"}
 	ja := in
 	ja.Description = "集計から除外するリポジトリ。"
 	cases := []struct {
 		ls   localeStrings
-		in   pluginInput
+		in   metadata.Input
 		want string
 	}{
-		{enStrings, in, "| `plugin_x_skipped` | Skipped repositories (inherits [`repositories_skipped`](core.md)) | `` | no | array |\n"},
-		{jaStrings, ja, "| `plugin_x_skipped` | 集計から除外するリポジトリ。([`repositories_skipped`](core.md) を継承) | `` | no | array |\n"},
+		{enStrings, in, "| <a id=\"plugin_x_skipped\"></a>`plugin_x_skipped` | Skipped repositories (inherits [`repositories_skipped`](core.md#repositories_skipped))<br><br>More detail. | — | no | array |\n"},
+		{jaStrings, ja, "| <a id=\"plugin_x_skipped\"></a>`plugin_x_skipped` | 集計から除外するリポジトリ。([`repositories_skipped`](core.ja.md#repositories_skipped) を継承) | — | no | array |\n"},
 	}
 	for _, tc := range cases {
 		if got := formatInputRow("plugin_x_skipped", tc.in, tc.ls); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.ls.Code, got, tc.want)
 		}
 	}
-	plain := pluginInput{Description: "Skipped repositories", Type: "array"}
+	plain := metadata.Input{Description: "Skipped repositories", Type: "array"}
 	if got := formatInputRow("plugin_x_skipped", plain, enStrings); strings.Contains(got, "inherits") {
 		t.Errorf("input without inherits mentions it: %q", got)
+	}
+}
+
+func fptr(f float64) *float64 { return &f }
+
+// An input's warning follows its description, translated when the
+// locale lists it.
+func TestFormatInputRow_Warning(t *testing.T) {
+	t.Parallel()
+	in := metadata.Input{Description: "Thanks\n\nUpstream behaviour.", Type: "array", Warning: "not implemented"}
+	ja := in
+	ja.Description = "感謝"
+	for _, tc := range []struct {
+		ls   localeStrings
+		in   metadata.Input
+		want string
+	}{
+		{enStrings, in, "| <a id=\"plugin_x_thanks\"></a>`plugin_x_thanks` | Thanks (**not implemented**) | — | no | array |\n"},
+		{jaStrings, ja, "| <a id=\"plugin_x_thanks\"></a>`plugin_x_thanks` | 感謝(**未実装**) | — | no | array |\n"},
+	} {
+		if got := formatInputRow("plugin_x_thanks", tc.in, tc.ls); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.ls.Code, got, tc.want)
+		}
+	}
+	in.Warning = ""
+	if got := formatInputRow("plugin_x_thanks", in, enStrings); strings.Contains(got, "**") {
+		t.Errorf("input without a warning shows one: %q", got)
+	}
+}
+
+// The habits usage snippet enables charts, which are off by default,
+// in both the Action and CLI forms, so it produces the page's sample.
+func TestRenderPluginPage_UsageInputs(t *testing.T) {
+	t.Parallel()
+	meta := metadata.Plugin{Name: "habits", Description: "Coding habits."}
+	got := renderPluginPageLocale("habits", meta, nil, nil, enStrings)
+	for _, want := range []string{
+		"    plugin_habits: yes\n    plugin_habits_charts: yes\n",
+		"  --plugin plugin_habits=yes \\\n  --plugin plugin_habits_charts=yes\n```",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered page missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// A number input's metadata limits and zero behaviour show in its type,
+// since the action clamps to them; other types show neither.
+func TestFormatInputRow_Bounds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		in   metadata.Input
+		ls   localeStrings
+		want string
+	}{
+		{"both", metadata.Input{Type: "number", Min: fptr(1), Max: fptr(60)}, enStrings, "number (1–60)"},
+		{"fractional", metadata.Input{Type: "number", Min: fptr(0), Max: fptr(7.5)}, enStrings, "number (0–7.5)"},
+		{"min and zero", metadata.Input{Type: "number", Min: fptr(0), Zero: "disable"}, enStrings, "number (≥ 0; 0: no limit)"},
+		{"max only", metadata.Input{Type: "number", Max: fptr(64)}, enStrings, "number (≤ 64)"},
+		{"zero only", metadata.Input{Type: "number", Zero: "disable"}, enStrings, "number (0: no limit)"},
+		{"zero translated", metadata.Input{Type: "number", Min: fptr(0), Max: fptr(15), Zero: "disable"}, jaStrings, "number (0–15; 0: 制限なし)"},
+		{"zero untranslated passes through", metadata.Input{Type: "number", Zero: "other"}, jaStrings, "number (0: other)"},
+		{"unbounded", metadata.Input{Type: "number"}, enStrings, "number"},
+		{"not a number", metadata.Input{Type: "string", Min: fptr(1)}, enStrings, "string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row := formatInputRow("plugin_x", tc.in, tc.ls)
+			if !strings.HasSuffix(row, "| "+tc.want+" |\n") {
+				t.Errorf("row = %q, want type %q", row, tc.want)
+			}
+		})
+	}
+}
+
+// TestSampleNotRendered asserts a plugin whose sample is not in
+// docs/examples/ yet gets the pending notice instead of a broken image
+// link, and no gallery tile. It swaps the package-level sampleRendered,
+// so it does not run in parallel.
+func TestSampleNotRendered(t *testing.T) { //nolint:paralleltest // swaps sampleRendered
+	saved := sampleRendered
+	t.Cleanup(func() { sampleRendered = saved })
+	sampleRendered = func(base string) bool { return base != "plugin-languages" }
+
+	meta := metadata.Plugin{Name: "languages", Description: "Display language usage."}
+	page := renderPluginPageLocale("languages", meta, nil, nil, enStrings)
+	if strings.Contains(page, "plugin-languages.svg") || !strings.Contains(page, enStrings.SamplePendingNotice) {
+		t.Errorf("page should carry the pending notice and no image:\n%s", page)
+	}
+	gallery := renderGallery("")
+	if strings.Contains(gallery, "docs/plugins/languages.md") {
+		t.Errorf("gallery should leave languages out until its sample exists:\n%s", gallery)
+	}
+	if !strings.Contains(gallery, "plugin-activity.svg") {
+		t.Errorf("gallery should keep the plugins whose samples exist:\n%s", gallery)
+	}
+}
+
+// A string or array input lists its supported values in its type, and
+// leaves out its deprecated and unsupported ones.
+func TestFormatInputRow_Values(t *testing.T) {
+	t.Parallel()
+	in := metadata.Input{
+		Description: "Mode", Type: "array", Default: "a", Values: []metadata.Scalar{"a", "b|c"},
+		DeprecatedValues: []metadata.Scalar{"old"}, UnsupportedValues: []metadata.Scalar{"pdf"},
+	}
+	want := "| <a id=\"plugin_x_mode\"></a>`plugin_x_mode` | Mode | `a` | no | array (values: `a`, `b\\|c`) |\n"
+	if got := formatInputRow("plugin_x_mode", in, enStrings); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := formatInputRow("plugin_x_mode", in, jaStrings); !strings.Contains(got, "array (値: `a`, `b\\|c`)") {
+		t.Errorf("ja row = %q, want the values listed", got)
+	}
+}
+
+// codeCell keeps a value inside one inline code span on one table row.
+func TestCodeCell(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"css":  "`css`",
+		"a|b":  "`a\\|b`",
+		"a\nb": "`a b`",
+		"a`b":  "``a`b``",
+		"`x``": "``` `x`` ```",
+	} {
+		if got := codeCell(text); got != want {
+			t.Errorf("codeCell(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// descriptionCell keeps every paragraph, list item and quote of a
+// description on one table row.
+func TestDescriptionCell(t *testing.T) {
+	t.Parallel()
+	got := descriptionCell("Mode\n\nPicks how a\nchart draws:\n- `a`: one\n  - `a` again\n- `b|c`: two\n\n> ⚠️ `d` is gone\n")
+	want := "Mode<br><br>Picks how a chart draws:<br>- `a`: one<br>&emsp;- `a` again<br>- `b\\|c`: two<br><br>⚠️ `d` is gone"
+	if got != want {
+		t.Errorf("descriptionCell =\n%q, want\n%q", got, want)
 	}
 }

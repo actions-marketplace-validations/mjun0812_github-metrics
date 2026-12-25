@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
 	"github.com/mjun0812/github-metrics/internal/plugins"
@@ -71,8 +72,8 @@ func TestChunkRanges_ContiguousNonOverlapping(t *testing.T) {
 // chunkRecorderTransport serves the same canned UserIsocalendar payload
 // for every request and records the requested from/to variables.
 type chunkRecorderTransport struct {
-	body  string
-	froms []time.Time
+	body      string
+	fromDates []time.Time
 }
 
 func (c *chunkRecorderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -84,7 +85,7 @@ func (c *chunkRecorderTransport) RoundTrip(req *http.Request) (*http.Response, e
 		} `json:"variables"`
 	}
 	_ = json.Unmarshal(raw, &payload)
-	c.froms = append(c.froms, payload.Variables.From)
+	c.fromDates = append(c.fromDates, payload.Variables.From)
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
 	return &http.Response{
@@ -122,19 +123,21 @@ func TestFetchWindowedWeeks_ChunkedFetch(t *testing.T) {
 	data := plugins.NewData()
 	data.User = &plugins.User{Login: "octocat"}
 	pc := &plugins.PluginContext{
-		Data:    data,
-		GraphQL: gql,
-		Inputs:  map[string]any{"plugin_isocalendar": true},
+		Data:     data,
+		GraphQL:  gql,
+		Inputs:   map[string]any{"plugin_isocalendar": true},
+		Provider: dataprovidertest.FromData(data),
+		Now:      time.Now,
 	}
 
 	weeks, err := fetchWindowedWeeks(context.Background(), pc, "half-year")
 	if err != nil {
 		t.Fatalf("fetchWindowedWeeks: %v", err)
 	}
-	if len(transport.froms) != 7 {
-		t.Fatalf("GraphQL calls = %d, want 7", len(transport.froms))
+	if len(transport.fromDates) != 7 {
+		t.Fatalf("GraphQL calls = %d, want 7", len(transport.fromDates))
 	}
-	first := transport.froms[0]
+	first := transport.fromDates[0]
 	if first.Weekday() != time.Sunday {
 		t.Errorf("first chunk from weekday = %v, want Sunday", first.Weekday())
 	}
@@ -170,9 +173,11 @@ func TestRun_ThreadsEmptyGraphQLResponseToDataErrors(t *testing.T) {
 	data.Account = plugins.AccountUser
 	data.User = &plugins.User{Login: "octocat"}
 	pc := &plugins.PluginContext{
-		Data:    data,
-		GraphQL: gql,
-		Inputs:  map[string]any{"plugin_isocalendar": true, "user": "octocat"},
+		Data:     data,
+		GraphQL:  gql,
+		Inputs:   map[string]any{"plugin_isocalendar": true, "user": "octocat"},
+		Provider: dataprovidertest.FromData(data),
+		Now:      time.Now,
 	}
 
 	if _, runErr := Plugin.Run(context.Background(), pc); runErr != nil {

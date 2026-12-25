@@ -96,8 +96,8 @@ trap 'rm -rf "$WORKDIR"' EXIT
 # contributors sample is the repo-mode `plugin-contributors-repo-contributions`
 # render below.
 PLUGINS=(
-	achievements activity calendar habits isocalendar
-	notable people repositories sponsors
+	achievements activity calendar effort habits isocalendar
+	notable people releases repositories sponsors
 	sponsorships stargazers starlists stars topics traffic
 )
 
@@ -164,7 +164,7 @@ render_one() {
 			--user "$USER" \
 			--output svg \
 			--filename "/out/${outfile}" \
-			--dryrun \
+			--plugin output_action=none \
 			"$@" >/dev/null 2>"${WORKDIR}/${outfile}.log" && [[ -s "$tmp_raw" ]]; then
 			ok=1
 			break
@@ -232,7 +232,7 @@ render_one_repo() {
 			--template repository \
 			--output svg \
 			--filename "/out/${outfile}" \
-			--dryrun \
+			--plugin output_action=none \
 			"$@" >/dev/null 2>"${WORKDIR}/${outfile}.log" && [[ -s "$tmp_raw" ]]; then
 			ok=1
 			break
@@ -265,7 +265,7 @@ render_one_repo() {
 	echo "    OK svg ($(wc -c <"${OUTDIR}/${outfile}" | tr -d ' ') bytes)"
 }
 
-echo "== 16 per-plugin single-panel renders (languages handled separately) =="
+echo "== 17 per-plugin single-panel renders (languages handled separately) =="
 # v3.0 (#649): chrome defaults off — pass NOTHING for chrome on most
 # per-plugin renders. The traffic branch is special: `chrome_repositories=yes`
 # fires plugin_base.RepositoriesPartial (which auto-enables base.Run
@@ -274,13 +274,29 @@ echo "== 16 per-plugin single-panel renders (languages handled separately) =="
 # merges into (see docs/plugins/traffic.md).
 for slug in "${PLUGINS[@]}"; do
 	if [[ "${slug}" == "traffic" ]]; then
-		# --skip-private-repo: the #678 per-repo breakdown would otherwise
-		# publish private repository names in the committed sample.
+		# repositories_private=exclude: the #678 per-repo breakdown would
+		# otherwise publish private repository names in the committed
+		# sample, and exclude keeps their views out of the total too.
 		render_one "plugin-${slug}" \
 			--template classic \
 			--plugin "chrome_repositories=yes" \
 			--plugin "plugin_${slug}=yes" \
-			--skip-private-repo
+			--plugin "repositories_private=exclude"
+	elif [[ "${slug}" == "effort" ]]; then
+		# repositories_private=exclude: the per-repository rows would
+		# otherwise publish private repository names in the committed
+		# sample, and exclude keeps their lines out of the totals too.
+		render_one "plugin-${slug}" \
+			--template classic \
+			--plugin "plugin_${slug}=yes" \
+			--plugin "repositories_private=exclude"
+	elif [[ "${slug}" == "habits" ]]; then
+		# Charts are off by default; the sample shows them, as the
+		# usage snippet in docs/plugins/habits.md does.
+		render_one "plugin-${slug}" \
+			--template classic \
+			--plugin "plugin_${slug}=yes" \
+			--plugin "plugin_habits_charts=yes"
 	else
 		render_one "plugin-${slug}" \
 			--template classic \
@@ -415,7 +431,7 @@ render_one "metrics-classic" \
 
 # Foundational base chrome sample (mirrors the scripts/samples.json
 # `plugin-base` entry). Counted in TOTAL's `+ 1` for plugin-base; the
-# call was missing (#663), so `make docs-samples` left the committed
+# call was missing (#663), so `mise run docs-samples` left the committed
 # plugin-base.* stale while still reporting OK for its 2 files.
 render_one "plugin-base" \
 	--template classic \

@@ -1,6 +1,6 @@
 <!--header-->
 <table>
-  <tr><td colspan="2"><a href="/README.md#-plugins">← Back to plugins index</a></td></tr>
+  <tr><td colspan="2"><a href="/README.md#plugins">← Back to plugins index</a></td></tr>
   <tr><th colspan="2"><h3>✨ Stargazers</h3></th></tr>
   <tr><td colspan="2" align="center"><p>This plugin displays stargazers evolution across affiliated repositories.</p>
 </td></tr>
@@ -9,7 +9,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 </td></tr>
   <tr>
     <th rowspan="3">Supported features<br><sub><a href="metadata.yml">→ Full specification</a></sub></th>
-    <td><a href="/source/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/source/templates/repository/README.md"><code>📘 Repository template</code></a></td>
+    <td><a href="/assets/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/assets/templates/repository/README.md"><code>📘 Repository template</code></a></td>
   </tr>
   <tr>
     <td><code>👤 Users</code> <code>👥 Organizations</code> <code>📓 Repositories</code></td>
@@ -31,7 +31,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 ## 🗝️ Obtaining a Google Maps API token
 
 Some features like `plugin_stagazers_worldmap` require a Google Geocoding API token.
-Follow instructions from their [documentation](https://developers.google.com/maps/documentation/geocoding/get-api-key) for more informations.
+Follow instructions from their [documentation](https://developers.google.com/maps/documentation/geocoding/get-api-key) for more information.
 
 > 💳 A billing account is required to get a token. However a recurring [monthly credit](https://developers.google.com/maps/billing-credits#monthly) is offered which means you should not be charged if you don't exceed the free quota.
 >
@@ -151,7 +151,7 @@ Helps to avoid consuming too much Google Geocoding API requests while still bein
 <!--examples-->
 ```yaml
 name: Using classic charts
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.stargazers.svg
   token: ${{ secrets.METRICS_TOKEN }}
@@ -159,9 +159,10 @@ with:
   plugin_stargazers: yes
 
 ```
+
 ```yaml
 name: Using graph charts
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.stargazers.graph.svg
   token: ${{ secrets.METRICS_TOKEN }}
@@ -170,9 +171,10 @@ with:
   plugin_stargazers_charts_type: graph
 
 ```
+
 ```yaml
 name: With worldmap
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.stargazers.worldmap.svg
   token: ${{ secrets.METRICS_TOKEN }}

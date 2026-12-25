@@ -3,7 +3,7 @@
 # migrate-from-lowlighter_test.sh -- smoke test for
 # scripts/migrate-from-lowlighter.sh.
 #
-# Standalone bash test (not wired into `make test`). Exercises the
+# Standalone bash test (not wired into `mise run test`). Exercises the
 # script against synthesized workflow files in a scratch directory and
 # asserts each option's contract from issue #759. On any assertion
 # failure the specific case is printed and the process exits 1.
@@ -67,6 +67,8 @@ c3="${WORK}/case3.yml"
 cat >"${c3}" <<'EOF'
       - uses: lowlighter/metrics@v3.34
 EOF
+# Backdate the fixture so a rewrite is visible even with second-resolution stat.
+touch -t 200001010000 "${c3}"
 before_content="$(cat "${c3}")"
 # On BSD stat (macOS) `-f %m` gives mtime; on GNU stat, `-c %Y`. Try both.
 if before_mtime="$(stat -f %m "${c3}" 2>/dev/null)"; then
@@ -76,8 +78,6 @@ elif before_mtime="$(stat -c %Y "${c3}" 2>/dev/null)"; then
 else
 	fail "case3: neither stat -f %m nor stat -c %Y worked"
 fi
-# Sleep so any mistaken write is detectable via mtime.
-sleep 1
 dry_stdout="$("${MIGRATE}" --dry-run "${c3}" 2>/dev/null)" ||
 	fail "case3: --dry-run exited non-zero"
 after_content="$(cat "${c3}")"
@@ -91,9 +91,9 @@ fi
 [[ "${before_mtime}" == "${after_mtime}" ]] ||
 	fail "case3: file mtime changed under --dry-run (${before_mtime} -> ${after_mtime})"
 [[ ! -f "${c3}.bak" ]] || fail "case3: .bak created under --dry-run"
-printf '%s' "${dry_stdout}" | grep -q '^--- a/' ||
+grep -q '^--- a/' <<<"${dry_stdout}" ||
 	fail "case3: --dry-run did not print a unified diff to stdout"
-printf '%s' "${dry_stdout}" | grep -q 'mjun0812/github-metrics@v1' ||
+grep -q 'mjun0812/github-metrics@v1' <<<"${dry_stdout}" ||
 	fail "case3: --dry-run diff missing replacement string"
 
 # --- Case 4: --no-backup skips .bak --------------------------------------

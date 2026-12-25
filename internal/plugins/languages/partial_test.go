@@ -3,48 +3,21 @@ package languages_test
 import (
 	"context"
 	"flag"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/languages"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 )
 
-var updateGolden = flag.Bool("update", false, "update golden files in tests/golden/...")
-
-// goldenPath builds the absolute path to a file under tests/golden/.
-// Test binaries cwd is the package dir; walk up to the repo root.
-func goldenPath(t *testing.T, parts ...string) string {
-	t.Helper()
-	root := repoRoot(t)
-	return filepath.Join(append([]string{root, "tests", "golden"}, parts...)...)
-}
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	dir := cwd
-	for i := 0; i < 8; i++ {
-		if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatalf("could not find repo root from %s", cwd)
-	return ""
-}
+// The -update flag is read by golden.Compare via flag.Lookup.
+var _ = flag.Bool("update", false, "update golden files in tests/golden/...")
 
 func TestPartial_Languages_Golden(t *testing.T) {
 	r := &languages.Result{
@@ -69,37 +42,21 @@ func TestPartial_Languages_Golden(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(languages.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 
 	got, _, err := languages.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
 
-	gp := goldenPath(t, "classic", "m4", "languages.svg")
-	if *updateGolden {
-		if werr := os.MkdirAll(filepath.Dir(gp), 0o755); werr != nil {
-			t.Fatalf("MkdirAll: %v", werr)
-		}
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile %s: %v (run with -update)", gp, err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/languages.svg")
 }
 
 func TestPartial_Languages_Skipped(t *testing.T) {
 	t.Parallel()
 	data := plugins.NewData()
 	data.SetPlugin(languages.Name, &languages.Result{Skipped: true})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := languages.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -132,7 +89,7 @@ func TestPartial_Languages_NoDuplicateMaskID(t *testing.T) {
 		Latest:    5,
 		Repos:     []string{"octocat/py"},
 	})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := languages.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -178,10 +135,11 @@ func TestPartial_Languages_Indepth(t *testing.T) {
 		Colors:    map[string]string{"Go": "#00ADD8"},
 	})
 	data.SetPlugin(languages.IndepthName, &languages.IndepthResult{
-		Total:    languages.LanguageBytes{Bytes: map[string]int64{"Go": 5000, "Rust": 2500, "Python": 2500}},
-		Analyzed: []string{"octocat/svc"},
+		Total:         languages.LanguageBytes{Bytes: map[string]int64{"Go": 5000, "Rust": 2500, "Python": 2500}},
+		Analyzed:      []string{"octocat/svc"},
+		AnalyzedCount: 1,
 	})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	got, _, err := languages.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -231,9 +189,10 @@ func TestPartial_Languages_IndepthDrivesRows(t *testing.T) {
 			{Name: "Go", Color: "#00ADD8", Size: 750, Value: 0.625},
 			{Name: "JavaScript", Color: "#f1e05a", Size: 450, Value: 0.375},
 		},
-		Analyzed: []string{"octocat/alpha"},
+		Analyzed:      []string{"octocat/alpha"},
+		AnalyzedCount: 1,
 	})
-	got, _, err := languages.Partial(context.Background(), &templates.PartialContext{Data: data})
+	got, _, err := languages.Partial(context.Background(), &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
@@ -247,5 +206,140 @@ func TestPartial_Languages_IndepthDrivesRows(t *testing.T) {
 	}
 	if strings.Index(got, `data-language="Go"`) > strings.Index(got, `data-language="JavaScript"`) {
 		t.Errorf("Go must be listed before JavaScript")
+	}
+}
+
+// TestPartial_Languages_IndepthOtherIsMissed asserts the indepth "Other"
+// row shows the missed lines, the estimate counts the missed bytes, and
+// an indepth result whose bytes are all missed still drives the rows.
+func TestPartial_Languages_IndepthOtherIsMissed(t *testing.T) {
+	t.Parallel()
+	standard := &languages.Result{
+		Favorites: []plugins.LanguageStat{{Name: "JavaScript", Color: "#f1e05a", Size: 90000, Value: 1}},
+		Sections:  []string{"most-used"},
+		Details:   []string{"lines", "bytes-size", "percentage"},
+	}
+	for _, tc := range []struct {
+		name      string
+		indepth   *languages.IndepthResult
+		want      []string
+		estimated string
+	}{
+		{
+			name: "with languages",
+			indepth: &languages.IndepthResult{
+				Total: languages.LanguageBytes{
+					Bytes:  map[string]int64{"Go": 600},
+					Lines:  map[string]int64{"Go": 30},
+					Missed: languages.Missed{Bytes: 400, Lines: 7},
+				},
+				Favorites: []plugins.LanguageStat{{Name: "Go", Color: "#00ADD8", Size: 600, Value: 0.6}},
+				Other:     plugins.LanguageStat{Name: "Other", Color: "#cccccc", Size: 400, Value: 0.4},
+				Analyzed:  []string{"octocat/alpha"},
+			},
+			want:      []string{"30 lines  600 B  60.0%", "7 lines  400 B  40.0%"},
+			estimated: "estimation from 1000 B of code",
+		},
+		{
+			name: "all missed",
+			indepth: &languages.IndepthResult{
+				Total:    languages.LanguageBytes{Bytes: map[string]int64{}, Missed: languages.Missed{Bytes: 400, Lines: 7}},
+				Other:    plugins.LanguageStat{Name: "Other", Color: "#cccccc", Size: 400, Value: 1},
+				Analyzed: []string{"octocat/alpha"},
+			},
+			want:      []string{"7 lines  400 B  100.0%"},
+			estimated: "estimation from 400 B of code",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := plugins.NewData()
+			data.SetPlugin(languages.Name, standard)
+			data.SetPlugin(languages.IndepthName, tc.indepth)
+			got, _, err := languages.Partial(context.Background(), &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now})
+			if err != nil {
+				t.Fatalf("Partial: %v", err)
+			}
+			for _, want := range append(tc.want, tc.estimated) {
+				if !strings.Contains(got, want) {
+					t.Errorf("output missing %q\n%s", want, got)
+				}
+			}
+			if strings.Contains(got, `data-language="JavaScript"`) {
+				t.Errorf("standard aggregation leaked into indepth rows")
+			}
+		})
+	}
+}
+
+// TestPartial_Languages_IndepthNothingShown asserts a completed indepth
+// result replaces the repositories' languages even when no row shows
+// its bytes, as upstream replaces languages.stats: when its bytes are
+// all missed with plugin_languages_other off, and when no commit
+// matched commits_authoring, the standard bars are not drawn.
+func TestPartial_Languages_IndepthNothingShown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		indepth *languages.IndepthResult
+	}{
+		{name: "all missed", indepth: &languages.IndepthResult{
+			Total:         languages.LanguageBytes{Bytes: map[string]int64{}, Missed: languages.Missed{Bytes: 400, Lines: 7}},
+			Analyzed:      []string{"octocat/alpha"},
+			AnalyzedCount: 1,
+		}},
+		{name: "no commit matched", indepth: &languages.IndepthResult{
+			Total:         languages.LanguageBytes{Bytes: map[string]int64{}},
+			Analyzed:      []string{"octocat/alpha"},
+			AnalyzedCount: 1,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := plugins.NewData()
+			data.SetPlugin(languages.Name, &languages.Result{
+				Favorites: []plugins.LanguageStat{{Name: "Go", Color: "#00ADD8", Size: 90000, Value: 1}},
+				Sections:  []string{"most-used"},
+			})
+			data.SetPlugin(languages.IndepthName, tc.indepth)
+			got, _, err := languages.Partial(context.Background(), &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now})
+			if err != nil {
+				t.Fatalf("Partial: %v", err)
+			}
+			if strings.Contains(got, `data-language="Go"`) {
+				t.Errorf("standard aggregation drawn for an indepth result:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestPartial_Languages_IndepthOtherAlias asserts the indepth "Other"
+// row shows the missed lines while a language aliased to "Other" keeps
+// its own lines.
+func TestPartial_Languages_IndepthOtherAlias(t *testing.T) {
+	t.Parallel()
+	data := plugins.NewData()
+	data.SetPlugin(languages.Name, &languages.Result{
+		Sections: []string{"most-used"},
+		Details:  []string{"lines", "bytes-size", "percentage"},
+	})
+	data.SetPlugin(languages.IndepthName, &languages.IndepthResult{
+		Total: languages.LanguageBytes{
+			Bytes:  map[string]int64{"Other": 600},
+			Lines:  map[string]int64{"Other": 30},
+			Missed: languages.Missed{Bytes: 400, Lines: 7},
+		},
+		Favorites: []plugins.LanguageStat{{Name: "Other", Color: "#00ADD8", Size: 600, Value: 0.6}},
+		Other:     plugins.LanguageStat{Name: "Other", Color: "#cccccc", Size: 400, Value: 0.4},
+		Analyzed:  []string{"octocat/alpha"},
+	})
+	got, _, err := languages.Partial(context.Background(), &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now})
+	if err != nil {
+		t.Fatalf("Partial: %v", err)
+	}
+	for _, want := range []string{"30 lines  600 B  60.0%", "7 lines  400 B  40.0%"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q\n%s", want, got)
+		}
 	}
 }

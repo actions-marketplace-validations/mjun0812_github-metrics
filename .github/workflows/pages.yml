@@ -1,0 +1,64 @@
+name: Documentation
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &pages-paths
+      - "site/**"
+      - "docs/**"
+      - "README.md"
+      - "README_ja.md"
+      - "assets/plugins/**/metadata*.yml"
+      - "internal/tools/gen-plugin-docs/**"
+      - "internal/metadata/**"
+      - "go.mod"
+      - "go.sum"
+      - "mise.toml"
+      - "mise-tasks/tasks.toml"
+      - ".github/workflows/pages.yml"
+  push:
+    branches: [main]
+    paths: *pages-paths
+  workflow_dispatch:
+
+# Serialize builds and deployments together. Unrelated pushes to main do
+# not start a replacement run, so they must not invalidate a pending deploy.
+concurrency: github-pages-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: go hugo
+      # install_args installs only the tools docs-lint uses. `mise run`
+      # would otherwise install every other tool in mise.toml as well.
+      - run: mise run docs-lint
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site/public
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

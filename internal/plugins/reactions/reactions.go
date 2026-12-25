@@ -11,9 +11,12 @@ package reactions
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
+	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
@@ -69,17 +72,15 @@ func (r *Result) IsSkipped() bool { return r != nil && r.Skipped }
 // across the user's issues and issue comments, then aggregates them into
 // the upstream per-content list with value / percentage / score.
 func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
+	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
+		return &Result{Skipped: true, SkippedReason: plugins.SkipReasonDisabled}, nil
 	}
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		return &Result{Skipped: true, SkippedReason: reason}, nil
 	}
-	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
-		return &Result{Skipped: true, SkippedReason: "plugin disabled"}, nil
-	}
-	if pc.GraphQL == nil {
-		return &Result{Skipped: true, SkippedReason: "GraphQL client unavailable"}, nil
+	// The reactions query reads user(login:), which organizations lack.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
+		return &Result{Skipped: true, SkippedReason: reason}, nil
 	}
 	login := pluginutil.LoginFromInputs(pc.Inputs)
 	if login == "" {
@@ -87,8 +88,8 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	}
 	// Upstream defaults: plugin_reactions_limit=200 (issue comments),
 	// plugin_reactions_limit_issues=100, plugin_reactions_days=0.
-	commentsLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit", 200)
-	issuesLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit_issues", 100)
+	commentsLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit")
+	issuesLimit := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_limit_issues")
 	// GitHub's GraphQL connections reject first > 100 with
 	// EXCESSIVE_PAGINATION and a negative first outright, either of
 	// which fails the entire UserReactions query and blanks the card.
@@ -96,13 +97,19 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	// connection sizes to the 0..100 range GitHub accepts. (#472)
 	commentsLimit = min(max(commentsLimit, 0), 100)
 	issuesLimit = min(max(issuesLimit, 0), 100)
-	days := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_days", 0)
+	days := pluginutil.ReadIntDefault(pc.Inputs, "plugin_reactions_days")
 	display := readDisplay(pc.Inputs)
-	details := readDetails(pc.Inputs)
+	details := readDetails(pc.Inputs, pc.Logger)
 
-	resp, err := pc.GraphQL.UserReactions(ctx, login, issuesLimit, commentsLimit)
-	if err != nil {
-		return nil, xerrors.NewRetryableError(fmt.Errorf("reactions: %w", err))
+	// Like upstream, a limit of 0 skips that connection; with both at 0
+	// there is nothing to fetch.
+	var resp *githubapi.UserReactionsResponse
+	if issuesLimit > 0 || commentsLimit > 0 {
+		var err error
+		resp, err = pc.GraphQL.UserReactions(ctx, login, issuesLimit, commentsLimit)
+		if err != nil {
+			return nil, xerrors.NewRetryableError(fmt.Errorf("reactions: %w", err))
+		}
 	}
 
 	r := &Result{
@@ -193,51 +200,47 @@ func (p *reactionsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 func readDisplay(in map[string]any) string {
 	v, ok := in["plugin_reactions_display"].(string)
 	if !ok {
-		return "absolute"
+		return pluginutil.DefaultString("plugin_reactions_display")
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "relative":
 		return "relative"
 	default:
-		return "absolute"
+		return pluginutil.DefaultString("plugin_reactions_display")
 	}
 }
 
 // readDetails parses plugin_reactions_details (comma-separated array of
 // "count" / "percentage", in priority order). Unknown values are
-// dropped; at most two entries are kept (primary + secondary).
-func readDetails(in map[string]any) []string {
+// dropped; at most two entries are kept (primary + secondary). The
+// deprecated true and false, as a boolean or as an item, read as
+// percentage and as nothing, with a warning.
+func readDetails(in map[string]any, logger *slog.Logger) []string {
 	v, ok := in["plugin_reactions_details"]
 	if !ok {
 		return nil
 	}
 	var raw []string
-	switch x := v.(type) {
-	case string:
-		raw = append(raw, strings.Split(x, ",")...)
-	case []string:
-		raw = x
-	case []any:
-		for _, e := range x {
-			if s, ok := e.(string); ok {
-				raw = append(raw, s)
-			}
-		}
-	case bool:
-		// Legacy boolean form: enabling details defaults to percentage.
-		if x {
-			return []string{"percentage"}
-		}
-		return nil
+	if enabled, ok := v.(bool); ok {
+		raw = []string{fmt.Sprint(enabled)}
+	} else {
+		raw = pluginutil.ReadCSV(in, "plugin_reactions_details")
 	}
 	out := make([]string, 0, 2)
-	for _, p := range raw {
-		s := strings.ToLower(strings.TrimSpace(p))
-		if s == "count" || s == "percentage" {
-			out = append(out, s)
+	for _, item := range raw {
+		detail := strings.ToLower(strings.TrimSpace(item))
+		if detail == "true" || detail == "false" {
+			if logger != nil {
+				logger.Warn("reactions: plugin_reactions_details true/false is deprecated; use percentage, or leave it unset",
+					"value", detail)
+			}
+			if detail == "false" {
+				continue
+			}
+			detail = "percentage"
 		}
-		if len(out) == 2 {
-			break
+		if (detail == "count" || detail == "percentage") && len(out) < 2 && !slices.Contains(out, detail) {
+			out = append(out, detail)
 		}
 	}
 	if len(out) == 0 {

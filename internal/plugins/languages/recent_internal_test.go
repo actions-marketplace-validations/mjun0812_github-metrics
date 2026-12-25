@@ -3,53 +3,9 @@ package languages
 import (
 	"errors"
 	"testing"
+
+	"github.com/mjun0812/github-metrics/internal/plugins"
 )
-
-func TestShortSHA(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		in, want string
-	}{
-		{"12345678", "1234567"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.in, func(t *testing.T) {
-			t.Parallel()
-			if got := shortSHA(tc.in); got != tc.want {
-				t.Errorf("shortSHA(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestCommitSHAs(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   rawPushPayload
-		want []string
-	}{
-		{
-			"skips empty SHAs",
-			rawPushPayload{Commits: []rawPushCommit{{SHA: ""}, {SHA: "a"}, {SHA: ""}, {SHA: "b"}}},
-			[]string{"a", "b"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := tc.in.commitSHAs()
-			if len(got) != len(tc.want) {
-				t.Fatalf("len=%d want %d (%v)", len(got), len(tc.want), got)
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Errorf("[%d]: got %q, want %q", i, got[i], tc.want[i])
-				}
-			}
-		})
-	}
-}
 
 // TestCategoryAllowed covers the "no filter ⇒ accept everything" guard
 // and the rejection of unknown languages under a populated filter.
@@ -102,8 +58,8 @@ func TestIsTransientFetchError(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"500 is the lower bound of transient", &recentFetchStatusError{status: 500}, true},
-		{"499 is permanent", &recentFetchStatusError{status: 499}, false},
+		{"500 is the lower bound of transient", &plugins.EventsStatusError{Status: 500}, true},
+		{"499 is permanent", &plugins.EventsStatusError{Status: 499}, false},
 		{"net.Error with Timeout is transient", &fakeNetError{timeout: true}, true},
 		{"net.Error without Timeout is not", &fakeNetError{timeout: false}, false},
 		{"retryablehttp giving-up string is transient", errors.New("GET /x: giving up after 4 attempts"), true},
@@ -121,14 +77,14 @@ func TestIsTransientFetchError(t *testing.T) {
 
 // TestParseRecentInputsNegativeLoadFallsBack asserts a non-positive
 // plugin_languages_recent_load keeps the default instead of reaching
-// fetchPushEvents, where make(..., 0, load) would panic.
+// pushEvents, where make(..., 0, load) would panic.
 func TestParseRecentInputsNegativeLoadFallsBack(t *testing.T) {
 	t.Parallel()
 	in := parseRecentInputs(map[string]any{
 		"plugin_languages_recent_load": -1,
 	})
-	if in.load != 100 {
-		t.Errorf("load = %d, want default 100 for negative input", in.load)
+	if in.load != 300 {
+		t.Errorf("load = %d, want the metadata default 300 for negative input", in.load)
 	}
 }
 

@@ -1,45 +1,34 @@
 package people_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/people"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
-var updateGolden = flag.Bool("update", false, "update golden files")
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, _ := os.Getwd()
-	dir := cwd
-	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatalf("repo root not found")
-	return ""
-}
+// The -update flag is read by golden.Compare via flag.Lookup.
+var _ = flag.Bool("update", false, "update golden files")
 
 type fixedMux struct {
 	mu   sync.Mutex
@@ -123,9 +112,11 @@ const followersBody = `{"data":{"user":{
 func TestRun_DefaultTypes(t *testing.T) {
 	t.Parallel()
 	pc := &plugins.PluginContext{
-		Data:    plugins.NewData(),
-		Inputs:  map[string]any{"user": "octocat", "plugin_people": true},
-		GraphQL: newGQL(t, followersBody),
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_people": true},
+		GraphQL:  newGQL(t, followersBody),
+		Provider: dataprovidertest.NewCountingMock(),
+		Now:      time.Now,
 	}
 	out, _ := people.Plugin.Run(context.Background(), pc)
 	r := out.(*people.Result)
@@ -156,9 +147,11 @@ func TestRun_Shuffle(t *testing.T) {
 		{nil, []string{"alice", "bob"}},
 	} {
 		pc := &plugins.PluginContext{
-			Data:    plugins.NewData(),
-			Inputs:  map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_shuffle": tc.shuffle},
-			GraphQL: newGQL(t, followersBody),
+			Data:     plugins.NewData(),
+			Inputs:   map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_shuffle": tc.shuffle},
+			GraphQL:  newGQL(t, followersBody),
+			Provider: dataprovidertest.NewCountingMock(),
+			Now:      time.Now,
 		}
 		out, err := people.NewPluginWithShuffle(reverse).Run(context.Background(), pc)
 		if err != nil {
@@ -171,11 +164,36 @@ func TestRun_Shuffle(t *testing.T) {
 	}
 }
 
+// TestRun_ProfileErrorRunsAsUser checks a failed profile lookup leaves
+// the login treated as a user, so followers and following still come
+// from their own query instead of the section failing.
+func TestRun_ProfileErrorRunsAsUser(t *testing.T) {
+	t.Parallel()
+	provider := dataprovidertest.NewCountingMock()
+	provider.ProfileFn = func(context.Context) (*plugins.Profile, error) { return nil, errors.New("502 Bad Gateway") }
+	provider.UserFn = func(context.Context) (*plugins.User, error) { return nil, errors.New("502 Bad Gateway") }
+	pc := &plugins.PluginContext{
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_people": true},
+		GraphQL:  newGQL(t, followersBody),
+		Provider: provider,
+		Now:      time.Now,
+	}
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	r := out.(*people.Result)
+	if len(r.Types["followers"]) != 2 || len(r.Types["following"]) != 1 {
+		t.Errorf("followers/following = %d/%d, want 2/1", len(r.Types["followers"]), len(r.Types["following"]))
+	}
+}
+
 // TestRun_GraphQLSizeAndLimit asserts the GraphQL `first` / `size`
 // arguments sent upstream. The defaults follow the upstream metadata.yml
-// (plugin_people_size: 28, plugin_people_limit: 24), and a limit outside
-// 0..100 is clamped because GitHub rejects such a connection `first`,
-// which would blank the whole section.
+// (plugin_people_size: 28, plugin_people_limit: 24). GitHub rejects a
+// connection `first` over 100, so a larger limit, or 0 (no limit), is
+// fetched in pages of 100.
 func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -186,7 +204,9 @@ func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 	}{
 		{"defaults", map[string]any{}, 24, 28},
 		{"limit clamped to 100", map[string]any{"plugin_people_limit": 150}, 100, 28},
-		{"negative limit clamped to 0", map[string]any{"plugin_people_limit": -1}, 0, 28},
+		{"no limit", map[string]any{"plugin_people_limit": 0}, 100, 28},
+		{"numeric size", map[string]any{"plugin_people_size": 40}, 24, 40},
+		{"string size", map[string]any{"plugin_people_size": "32"}, 24, 32},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,9 +224,13 @@ func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 			for k, v := range tc.inputs {
 				inputs[k] = v
 			}
-			pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: inputs, GraphQL: gql}
-			if _, err := people.Plugin.Run(context.Background(), pc); err != nil {
-				t.Fatalf("Run: %v", err)
+			pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: inputs, GraphQL: gql, Provider: dataprovidertest.NewCountingMock(), Now: time.Now}
+			out, err := people.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := out.(*people.Result).Size; float64(got) != tc.wantSize {
+				t.Errorf("Size = %d, want %v", got, tc.wantSize)
 			}
 			if got := cap.lastVariables()["first"]; got != tc.wantFirst {
 				t.Errorf("GraphQL first = %v, want %v", got, tc.wantFirst)
@@ -218,34 +242,118 @@ func TestRun_GraphQLSizeAndLimit(t *testing.T) {
 	}
 }
 
-// TestRun_SizeInputClamped verifies plugin_people_size is honored and
-// clamped to the metadata.yml [min 8, max 64] range.
-func TestRun_SizeInputClamped(t *testing.T) {
+// pagingMux serves followers in two pages and following in one, keyed
+// by each connection's cursor, and records every request's variables.
+type pagingMux struct {
+	mu   sync.Mutex
+	vars []map[string]any
+}
+
+func (p *pagingMux) RoundTrip(req *http.Request) (*http.Response, error) {
+	raw, _ := io.ReadAll(req.Body)
+	var payload struct {
+		Variables map[string]any `json:"variables"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	variables := payload.Variables
+	p.mu.Lock()
+	p.vars = append(p.vars, variables)
+	p.mu.Unlock()
+	user := map[string]any{}
+	if variables["followers"] == true {
+		if variables["followersAfter"] == nil {
+			user["followers"] = json.RawMessage(`{"totalCount":3,"pageInfo":{"hasNextPage":true,"endCursor":"f1"},"nodes":[{"login":"a"},{"login":"b"}]}`)
+		} else {
+			user["followers"] = json.RawMessage(`{"totalCount":3,"pageInfo":{"hasNextPage":false,"endCursor":"f2"},"nodes":[{"login":"c"}]}`)
+		}
+	}
+	if variables["following"] == true {
+		user["following"] = json.RawMessage(`{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"g1"},"nodes":[{"login":"x"}]}`)
+	}
+	body, _ := json.Marshal(map[string]any{"data": map[string]any{"user": user}})
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
+}
+
+// TestRun_PagesUserPeople — as upstream, followers and following are
+// paged until each has plugin_people_limit people, and 0 fetches all.
+func TestRun_PagesUserPeople(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		in   any
-		want int
+		limit, followers, requests int
 	}{
-		{"honored", 40, 40},
-		{"below min clamps to 8", 2, 8},
-		{"above max clamps to 64", 999, 64},
-		{"string parsed", "32", 32},
+		{0, 3, 2},
+		{3, 3, 2},
+		{2, 2, 1},
 	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pc := &plugins.PluginContext{
-				Data:    plugins.NewData(),
-				Inputs:  map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_size": tc.in},
-				GraphQL: newGQL(t, followersBody),
-			}
-			out, _ := people.Plugin.Run(context.Background(), pc)
-			r := out.(*people.Result)
-			if r.Size != tc.want {
-				t.Errorf("Size = %d, want %d", r.Size, tc.want)
-			}
-		})
+		mux := &pagingMux{}
+		gql, err := githubapi.NewGraphQL(config.NewToken("MOCKED_TOKEN"), "http://mock.localhost/graphql",
+			httpx.Options{Transport: mux, DisableRetries: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc := &plugins.PluginContext{Data: plugins.NewData(), GraphQL: gql, Inputs: map[string]any{
+			"user": "octocat", "plugin_people": true, "plugin_people_limit": tc.limit,
+		}, Now: time.Now}
+		out, err := people.Plugin.Run(context.Background(), pc)
+		if err != nil {
+			t.Fatalf("limit %d: Run: %v", tc.limit, err)
+		}
+		r := out.(*people.Result)
+		if len(r.Types["followers"]) != tc.followers || len(r.Types["following"]) != 1 || r.Counts["followers"] != 3 {
+			t.Errorf("limit %d: followers %d, following %d, count %d; want %d, 1, 3",
+				tc.limit, len(r.Types["followers"]), len(r.Types["following"]), r.Counts["followers"], tc.followers)
+		}
+		if len(mux.vars) != tc.requests {
+			t.Fatalf("limit %d: %d requests, want %d", tc.limit, len(mux.vars), tc.requests)
+		}
+		if tc.requests == 2 && (mux.vars[1]["following"] != false || mux.vars[1]["followersAfter"] != "f1") {
+			t.Errorf("limit %d: second request %v, want only followers after f1", tc.limit, mux.vars[1])
+		}
+	}
+}
+
+// vanishingMux serves a first page of three followers and one
+// following with another following page, and a null user after it.
+type vanishingMux struct{}
+
+func (vanishingMux) RoundTrip(req *http.Request) (*http.Response, error) {
+	raw, _ := io.ReadAll(req.Body)
+	var payload struct {
+		Variables map[string]any `json:"variables"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	body := `{"data":{"user":null}}`
+	if payload.Variables["followingAfter"] == nil {
+		body = `{"data":{"user":{` +
+			`"followers":{"totalCount":3,"pageInfo":{"hasNextPage":true,"endCursor":"f1"},"nodes":[{"login":"a"},{"login":"b"},{"login":"c"}]},` +
+			`"following":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"g1"},"nodes":[{"login":"x"}]}}}}`
+	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+// TestRun_UserPeopleLimitAfterNullUser: a null user on a later page
+// still leaves each list cut to plugin_people_limit.
+func TestRun_UserPeopleLimitAfterNullUser(t *testing.T) {
+	t.Parallel()
+	gql, err := githubapi.NewGraphQL(config.NewToken("MOCKED_TOKEN"), "http://mock.localhost/graphql",
+		httpx.Options{Transport: vanishingMux{}, DisableRetries: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := &plugins.PluginContext{Data: plugins.NewData(), GraphQL: gql, Inputs: map[string]any{
+		"user": "octocat", "plugin_people": true, "plugin_people_limit": 2,
+	}, Now: time.Now}
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	r := out.(*people.Result)
+	if len(r.Types["followers"]) != 2 || len(r.Types["following"]) != 1 {
+		t.Errorf("followers %d, following %d; want 2, 1", len(r.Types["followers"]), len(r.Types["following"]))
 	}
 }
 
@@ -258,10 +366,11 @@ func TestPartial_HonorsResultSize(t *testing.T) {
 		Types: map[string][]people.Person{
 			"followers": {{Login: "alice", Name: "Alice", AvatarURL: "a"}},
 		},
+		Order: []string{"followers"},
 	}
 	data := plugins.NewData()
 	data.SetPlugin(people.Name, r)
-	got, _, err := people.Partial(context.Background(), &templates.PartialContext{Data: data})
+	got, _, err := people.Partial(context.Background(), &templates.PartialContext{Data: data, Now: time.Now})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
@@ -278,17 +387,19 @@ func TestPartial_HonorsResultSize(t *testing.T) {
 func TestRun_UnknownAndRepoOnlyTypes(t *testing.T) {
 	t.Parallel()
 	pc := &plugins.PluginContext{
-		Data:    plugins.NewData(),
-		Inputs:  map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_types": "followers,bogus,contributors"},
-		GraphQL: newGQL(t, followersBody),
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_types": "followers,bogus,contributors"},
+		GraphQL:  newGQL(t, followersBody),
+		Provider: dataprovidertest.NewCountingMock(),
+		Now:      time.Now,
 	}
 	out, _ := people.Plugin.Run(context.Background(), pc)
 	r := out.(*people.Result)
 	if _, ok := r.Types["bogus"]; ok {
 		t.Errorf("unknown type should not appear in Types")
 	}
-	if contributors, ok := r.Types["contributors"]; !ok || len(contributors) != 0 {
-		t.Errorf("contributors should be empty slot; got %+v", r.Types)
+	if _, ok := r.Types["contributors"]; ok {
+		t.Errorf("repository-only type should not appear for a user; got %+v", r.Types)
 	}
 }
 
@@ -449,16 +560,6 @@ func TestRun_RepositoryPeopleCapsPages(t *testing.T) {
 	}
 }
 
-func TestRun_NilGraphQL_Skipped(t *testing.T) {
-	t.Parallel()
-	pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: map[string]any{"user": "octocat", "plugin_people": true}}
-	out, _ := people.Plugin.Run(context.Background(), pc)
-	r := out.(*people.Result)
-	if !r.Skipped {
-		t.Errorf("nil GraphQL should yield Skipped")
-	}
-}
-
 // TestPartial_RepositoryGolden renders the repository-context people
 // partial (contributors / stargazers / watchers) and compares it
 // against the golden SVG fragment. The DOM structure mirrors upstream
@@ -480,34 +581,19 @@ func TestPartial_RepositoryGolden(t *testing.T) {
 				{Login: "dave", Name: "Dave", AvatarURL: "https://avatars.example/dave.png"},
 			},
 		},
+		Order: []string{"contributors", "stargazers", "watchers"},
 	}
 	data := plugins.NewData()
 	data.SetRepo(&plugins.Repo{Owner: "octocat", Name: "hello-world"})
 	data.SetPlugin(people.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 
 	got, _, err := people.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
 
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "people_repository.svg")
-	if *updateGolden {
-		if werr := os.MkdirAll(filepath.Dir(gp), 0o755); werr != nil {
-			t.Fatalf("MkdirAll: %v", werr)
-		}
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile %s: %v (run with -update)", gp, err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/people_repository.svg")
 }
 
 // TestPartial_HeadingPrefersCountsOverFetchedLen pins #470/#517: the
@@ -525,10 +611,11 @@ func TestPartial_HeadingPrefersCountsOverFetchedLen(t *testing.T) {
 				{Login: "bob", AvatarURL: "https://avatars.example/bob.png"},
 			},
 		},
+		Order: []string{"contributors"},
 	}
 	data := plugins.NewData()
 	data.SetPlugin(people.Name, r)
-	got, _, err := people.Partial(context.Background(), &templates.PartialContext{Data: data})
+	got, _, err := people.Partial(context.Background(), &templates.PartialContext{Data: data, Now: time.Now})
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
@@ -550,4 +637,456 @@ func loginAt(out any, typ string, idx int) string {
 		return ""
 	}
 	return list[idx].Login
+}
+
+// TestRun_OrganizationMembers verifies the members type lists an
+// organization's members from GraphQL membersWithRole, with the heading
+// count taken from totalCount.
+func TestRun_OrganizationMembers(t *testing.T) {
+	t.Parallel()
+	mux := mocks.NewGraphQLMux(t)
+	var vars map[string]any
+	mux.OnFunc("OrganizationMembers", func(variables map[string]any) (int, string) {
+		vars = variables
+		return http.StatusOK, `{"data":{"organization":{"membersWithRole":{"totalCount":5,"pageInfo":{"hasNextPage":true,"endCursor":"c"},"nodes":[
+			{"login":"alice","name":"Alice","avatarUrl":"https://avatars.example/alice"},
+			{"login":"bob","name":null,"avatarUrl":"https://avatars.example/bob"}]}}}}`
+	})
+	pc := mocks.NewPluginContext(t,
+		mocks.WithGraphQL(mux),
+		mocks.WithInputs(map[string]any{
+			"user":                "octo-org",
+			"plugin_people":       true,
+			"plugin_people_types": "members",
+			"plugin_people_limit": 2,
+		}),
+	)
+	pc.Provider = orgProvider()
+
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	result := out.(*people.Result)
+	if vars["login"] != "octo-org" || vars["first"] != float64(2) {
+		t.Errorf("OrganizationMembers vars = %v, want login=octo-org first=2", vars)
+	}
+	members := result.Types["members"]
+	if len(members) != 2 || members[0].Login != "alice" || members[0].Name != "Alice" || members[1].Login != "bob" {
+		t.Errorf("members = %+v, want alice, bob", members)
+	}
+	if result.Counts["members"] != 5 {
+		t.Errorf("Counts[members] = %d, want 5", result.Counts["members"])
+	}
+}
+
+// TestRun_OrganizationMembersPaged verifies members are paged until the
+// limit is met, and through every page when the limit is 0.
+func TestRun_OrganizationMembersPaged(t *testing.T) {
+	t.Parallel()
+	pages := map[string]string{
+		"":   `{"data":{"organization":{"membersWithRole":{"totalCount":3,"pageInfo":{"hasNextPage":true,"endCursor":"p2"},"nodes":[{"login":"alice"},{"login":"bob"}]}}}}`,
+		"p2": `{"data":{"organization":{"membersWithRole":{"totalCount":3,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"login":"carol"}]}}}}`,
+	}
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  []string
+	}{
+		{"zero fetches everyone", 0, []string{"alice", "bob", "carol"}},
+		{"limit past the first page", 3, []string{"alice", "bob", "carol"}},
+		{"limit within the first page", 1, []string{"alice"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mux := mocks.NewGraphQLMux(t)
+			mux.OnFunc("OrganizationMembers", func(variables map[string]any) (int, string) {
+				after, _ := variables["after"].(string)
+				return http.StatusOK, pages[after]
+			})
+			pc := mocks.NewPluginContext(t,
+				mocks.WithGraphQL(mux),
+				mocks.WithInputs(map[string]any{
+					"user":                "octo-org",
+					"plugin_people":       true,
+					"plugin_people_types": "members",
+					"plugin_people_limit": tc.limit,
+				}),
+			)
+			pc.Provider = orgProvider()
+			out, err := people.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			members := out.(*people.Result).Types["members"]
+			got := make([]string, 0, len(members))
+			for _, member := range members {
+				got = append(got, member.Login)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("members = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// pagesMux serves followers, following and organization members in
+// pages of 100 whose connection reports 5000 people in total. The lists
+// end on lastPage, or never when lastPage is 0. It records every
+// request's query and variables, and refuses requests past twice the
+// page cap.
+type pagesMux struct {
+	mu       sync.Mutex
+	lastPage int
+	queries  []string
+	vars     []map[string]any
+}
+
+func (mux *pagesMux) RoundTrip(req *http.Request) (*http.Response, error) {
+	raw, _ := io.ReadAll(req.Body)
+	var payload struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	mux.mu.Lock()
+	mux.queries = append(mux.queries, payload.Query)
+	mux.vars = append(mux.vars, payload.Variables)
+	requests := len(mux.vars)
+	mux.mu.Unlock()
+	// Fail a fetch that ignores the page cap instead of hanging the test.
+	if requests > 2*people.PeopleMaxPages {
+		return nil, errors.New("pagesMux: more than twice the page cap requested")
+	}
+
+	// The cursor "p<N>" names the page it follows.
+	connection := func(after any) string {
+		page := 1
+		if cursor, ok := after.(string); ok {
+			previous, _ := strconv.Atoi(strings.TrimPrefix(cursor, "p"))
+			page = previous + 1
+		}
+		nodes := make([]string, 100)
+		for i := range nodes {
+			nodes[i] = fmt.Sprintf(`{"login":"u%d-%d"}`, page, i)
+		}
+		hasNextPage := mux.lastPage == 0 || page < mux.lastPage
+		return fmt.Sprintf(`{"totalCount":5000,"pageInfo":{"hasNextPage":%t,"endCursor":"p%d"},"nodes":[%s]}`,
+			hasNextPage, page, strings.Join(nodes, ","))
+	}
+	variables := payload.Variables
+	data := `{"organization":{"membersWithRole":` + connection(variables["after"]) + `}}`
+	if _, isUser := variables["followers"]; isUser {
+		fields := []string{}
+		if variables["followers"] == true {
+			fields = append(fields, `"followers":`+connection(variables["followersAfter"]))
+		}
+		if variables["following"] == true {
+			fields = append(fields, `"following":`+connection(variables["followingAfter"]))
+		}
+		data = `{"user":{` + strings.Join(fields, ",") + `}}`
+	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(`{"data":` + data + `}`)),
+		Request:    req,
+	}, nil
+}
+
+func newPagesGQL(t *testing.T, mux *pagesMux) *githubapi.GraphQL {
+	t.Helper()
+	gql, err := githubapi.NewGraphQL(config.NewToken("MOCKED_TOKEN"), "http://mock.localhost/graphql",
+		httpx.Options{Transport: mux, DisableRetries: true})
+	if err != nil {
+		t.Fatalf("NewGraphQL: %v", err)
+	}
+	return gql
+}
+
+// TestRun_ZeroLimitStopsAtPageCap verifies a limit of 0 stops each
+// list at peopleMaxPages pages of 100 people and records the cut, while
+// the header total stays the real count. A list that ends on the cap
+// page was fully read, and a positive limit is not capped.
+func TestRun_ZeroLimitStopsAtPageCap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		types        []string
+		limit        int
+		lastPage     int
+		wantPeople   int
+		wantRequests int
+		wantErrors   int
+	}{
+		{"followers and following", []string{"followers", "following"}, 0, 0, 1000, people.PeopleMaxPages, 2},
+		{"members", []string{"members"}, 0, 0, 1000, people.PeopleMaxPages, 1},
+		{"followers and following end on the cap page", []string{"followers", "following"}, 0, people.PeopleMaxPages, 1000, people.PeopleMaxPages, 0},
+		{"members end on the cap page", []string{"members"}, 0, people.PeopleMaxPages, 1000, people.PeopleMaxPages, 0},
+		{"followers and following under the cap", []string{"followers", "following"}, 0, 3, 300, 3, 0},
+		{"members under the cap", []string{"members"}, 0, 3, 300, 3, 0},
+		{"positive limit past the cap for followers and following", []string{"followers", "following"}, 1100, 0, 1100, 11, 0},
+		{"positive limit past the cap for members", []string{"members"}, 1100, 0, 1100, 11, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mux := &pagesMux{lastPage: tc.lastPage}
+			pc := &plugins.PluginContext{
+				Data:     plugins.NewData(),
+				GraphQL:  newPagesGQL(t, mux),
+				Provider: dataprovidertest.NewCountingMock(),
+				Inputs: map[string]any{
+					"user":                "octo-org",
+					"plugin_people":       true,
+					"plugin_people_types": strings.Join(tc.types, ","),
+					"plugin_people_limit": tc.limit,
+				},
+				Now: time.Now,
+			}
+			if slices.Contains(tc.types, "members") {
+				pc.Provider = orgProvider()
+			}
+			out, err := people.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			result := out.(*people.Result)
+			for _, typ := range tc.types {
+				if got := len(result.Types[typ]); got != tc.wantPeople {
+					t.Errorf("%s: %d people, want %d", typ, got, tc.wantPeople)
+				}
+				if got := result.Counts[typ]; got != 5000 {
+					t.Errorf("%s: header total %d, want the real 5000", typ, got)
+				}
+			}
+			if got := len(mux.vars); got != tc.wantRequests {
+				t.Errorf("%d requests, want %d", got, tc.wantRequests)
+			}
+			errs := pc.Data.SnapshotErrors()
+			if len(errs) != tc.wantErrors {
+				t.Fatalf("SnapshotErrors = %v, want %d", errs, tc.wantErrors)
+			}
+			for i, err := range errs {
+				if !strings.Contains(err.Error(), tc.types[i]) || !strings.Contains(err.Error(), "page cap reached") {
+					t.Errorf("error %q should name %s and the page cap", err, tc.types[i])
+				}
+			}
+		})
+	}
+}
+
+// TestRun_MembersAvatarSize verifies the members query bounds the
+// avatar resolution with plugin_people_size, as the followers query does.
+func TestRun_MembersAvatarSize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]any
+		want   float64
+	}{
+		{"default size", map[string]any{}, 28},
+		{"configured size", map[string]any{"plugin_people_size": 40}, 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mux := &pagesMux{lastPage: 1}
+			inputs := map[string]any{"user": "octo-org", "plugin_people": true, "plugin_people_types": "members"}
+			for key, value := range tc.inputs {
+				inputs[key] = value
+			}
+			pc := &plugins.PluginContext{
+				Data:     plugins.NewData(),
+				GraphQL:  newPagesGQL(t, mux),
+				Provider: orgProvider(),
+				Inputs:   inputs,
+				Now:      time.Now,
+			}
+			if _, err := people.Plugin.Run(context.Background(), pc); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if len(mux.vars) != 1 {
+				t.Fatalf("%d requests, want 1", len(mux.vars))
+			}
+			if got := mux.vars[0]["size"]; got != tc.want {
+				t.Errorf("OrganizationMembers size = %v, want %v", got, tc.want)
+			}
+			if !strings.Contains(mux.queries[0], "avatarUrl(size: $size)") {
+				t.Errorf("query does not size the avatar: %s", mux.queries[0])
+			}
+		})
+	}
+}
+
+// TestRun_MembersSkippedForUsers verifies a user account requesting the
+// members type gets neither an organization query nor a section.
+func TestRun_MembersSkippedForUsers(t *testing.T) {
+	t.Parallel()
+	mux := mocks.NewGraphQLMux(t)
+	pc := mocks.NewPluginContext(t,
+		mocks.WithGraphQL(mux),
+		mocks.WithInputs(map[string]any{
+			"user":                "octocat",
+			"plugin_people":       true,
+			"plugin_people_types": "members",
+		}),
+	)
+	pc.Provider = dataprovidertest.NewCountingMock()
+
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	result := out.(*people.Result)
+	if calls := mux.Calls("OrganizationMembers"); calls != 0 {
+		t.Errorf("OrganizationMembers called %d times for a user, want 0", calls)
+	}
+	if _, ok := result.Types["members"]; ok {
+		t.Errorf("Types = %+v, want no members section", result.Types)
+	}
+}
+
+// orgProvider returns a Provider whose profile resolves to an organization.
+func orgProvider() *dataprovidertest.CountingMock {
+	mock := dataprovidertest.NewCountingMock()
+	mock.ProfileFn = func(context.Context) (*plugins.Profile, error) {
+		return &plugins.Profile{
+			Kind:         plugins.ProfileKindOrganization,
+			Organization: &plugins.Organization{Login: "octo-org"},
+		}, nil
+	}
+	return mock
+}
+
+// TestRun_ProfileErrorSkipsMembers verifies a failed account-kind lookup
+// treats the login as a user, so the organization-only members query is
+// not sent.
+func TestRun_ProfileErrorSkipsMembers(t *testing.T) {
+	t.Parallel()
+	mux := mocks.NewGraphQLMux(t)
+	mock := dataprovidertest.NewCountingMock()
+	mock.ProfileFn = func(context.Context) (*plugins.Profile, error) {
+		return nil, errors.New("profile unavailable")
+	}
+	pc := mocks.NewPluginContext(t,
+		mocks.WithGraphQL(mux),
+		mocks.WithInputs(map[string]any{
+			"user":                "octo-org",
+			"plugin_people":       true,
+			"plugin_people_types": "members",
+		}),
+	)
+	pc.Provider = mock
+
+	if _, err := people.Plugin.Run(context.Background(), pc); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls := mux.Calls("OrganizationMembers"); calls != 0 {
+		t.Errorf("OrganizationMembers called %d times, want 0", calls)
+	}
+}
+
+// TestRun_OrganizationDropsUserTypes verifies an organization requesting
+// followers/following gets neither a query nor a section, as upstream.
+func TestRun_OrganizationDropsUserTypes(t *testing.T) {
+	t.Parallel()
+	mux := mocks.NewGraphQLMux(t)
+	pc := mocks.NewPluginContext(t,
+		mocks.WithGraphQL(mux),
+		mocks.WithInputs(map[string]any{"user": "octo-org", "plugin_people": true}),
+	)
+	pc.Provider = orgProvider()
+
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls := mux.Calls("UserFollowers"); calls != 0 {
+		t.Errorf("UserFollowers called %d times for an organization, want 0", calls)
+	}
+	if types := out.(*people.Result).Types; len(types) != 0 {
+		t.Errorf("Types = %+v, want no sections", types)
+	}
+}
+
+// TestRun_TypeAliases verifies upstream's alternative names resolve to
+// the plugin's type names, duplicates collapse, and unsupported names
+// are ignored.
+func TestRun_TypeAliases(t *testing.T) {
+	t.Parallel()
+	pc := &plugins.PluginContext{
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_types": "followed, following, sponsored"},
+		GraphQL:  newGQL(t, followersBody),
+		Provider: dataprovidertest.NewCountingMock(),
+		Now:      time.Now,
+	}
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	types := out.(*people.Result).Types
+	if len(types) != 1 {
+		t.Errorf("Types = %v, want only following", types)
+	}
+	if _, ok := types["following"]; !ok {
+		t.Errorf("Types = %v, want following from the followed alias", types)
+	}
+}
+
+// TestPartial_RequestedOrder verifies sections render in the order
+// plugin_people_types lists them, not alphabetically.
+func TestPartial_RequestedOrder(t *testing.T) {
+	t.Parallel()
+	pc := &plugins.PluginContext{
+		Data:     plugins.NewData(),
+		Inputs:   map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_types": "following, followers"},
+		GraphQL:  newGQL(t, followersBody),
+		Provider: dataprovidertest.NewCountingMock(),
+		Now:      time.Now,
+	}
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	result := out.(*people.Result)
+	if want := []string{"following", "followers"}; !slices.Equal(result.Order, want) {
+		t.Fatalf("Order = %v, want %v", result.Order, want)
+	}
+	pc.Data.SetPlugin(people.Name, result)
+	got, _, err := people.Partial(context.Background(), &templates.PartialContext{Data: pc.Data, Now: time.Now})
+	if err != nil {
+		t.Fatalf("Partial: %v", err)
+	}
+	following, followers := strings.Index(got, " followed<"), strings.Index(got, " follower")
+	if following < 0 || followers < 0 || following > followers {
+		t.Errorf("want the following section before followers; indexes %d, %d", following, followers)
+	}
+}
+
+// TestRun_RepositoryDropsAccountTypes verifies the repository template
+// keeps only repository types: no followers query, no members query and
+// no sections for either.
+func TestRun_RepositoryDropsAccountTypes(t *testing.T) {
+	t.Parallel()
+	mux := mocks.NewGraphQLMux(t)
+	data := plugins.NewData()
+	data.SetRepo(&plugins.Repo{Owner: "octocat", Name: "hello-world"})
+	pc := mocks.NewPluginContext(t,
+		mocks.WithGraphQL(mux),
+		mocks.WithData(data),
+		mocks.WithInputs(map[string]any{"user": "octocat", "plugin_people": true, "plugin_people_types": "followers, following, members"}),
+	)
+
+	out, err := people.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls := mux.Calls("UserFollowers") + mux.Calls("OrganizationMembers"); calls != 0 {
+		t.Errorf("GraphQL people queries = %d, want 0", calls)
+	}
+	if types := out.(*people.Result).Types; len(types) != 0 {
+		t.Errorf("Types = %+v, want no sections", types)
+	}
 }

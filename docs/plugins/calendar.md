@@ -8,15 +8,15 @@ This plugin can display commit calendar across several years.
 
 ![calendar sample](../examples/plugin-calendar.svg)
 
-> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `make docs-examples`.
+> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `mise run docs-examples`.
 
 <!-- AUTOGEN_START: config-table -->
 ## Configuration (inputs)
 
 | Input | Description | Default | Required | Type |
 | ----- | ----------- | ------- | -------- | ---- |
-| `plugin_calendar` | Enable calendar plugin | `no` | no | boolean |
-| `plugin_calendar_limit` | Years to display | `1` | no | number |
+| <a id="plugin_calendar"></a>`plugin_calendar` | Enable calendar plugin | `no` | no | boolean |
+| <a id="plugin_calendar_limit"></a>`plugin_calendar_limit` | Years to display<br><br>This option has different behaviours depending on its value:<br>- `n > 0` will display the last `n` years, relative to current year<br>- `n == 0` will display all years starting from GitHub account registration date<br>- `n < 0` will display all years, starting `\|n\|` years before the GitHub account registration year<br>&emsp;- Use this when there are commits pushed before GitHub registration | `1` | no | number (0: no limit) |
 <!-- AUTOGEN_END: config-table -->
 
 <!-- AUTOGEN_START: usage-snippet -->
@@ -25,7 +25,7 @@ This plugin can display commit calendar across several years.
 ### GitHub Action
 
 ```yaml
-- uses: mjun0812/github-metrics@v5
+- uses: mjun0812/github-metrics@v6
   with:
     user: <your-login>
     token: ${{ secrets.METRICS_TOKEN }}

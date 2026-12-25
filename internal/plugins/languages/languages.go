@@ -54,7 +54,7 @@ type Result struct {
 	// Unique is the distinct-language count surfaced in the count
 	// header — mirrors upstream `plugins.languages.unique`. Computed
 	// across all analyzed repositories before favorites truncation.
-	Unique int `json:"unique,omitempty"`
+	Unique int `json:"unique"`
 }
 
 // IsSkipped lets the classic dispatcher (and any duck-typed consumer)
@@ -68,7 +68,7 @@ type inputs struct {
 	threshold float64
 	other     bool
 	ignored   map[string]struct{}
-	skipped   map[string]struct{}
+	skipped   pluginutil.SkippedRepos
 	aliases   map[string]string
 	colors    map[string]string
 	sections  []string
@@ -80,9 +80,6 @@ type inputs struct {
 // (the contract reserves *RetryableError for plugins that hit the
 // network).
 func (p *languagesPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	in := parseInputs(pc.Inputs)
 	// Upstream parity (#537): every plugin defaults to off — see
 	// org_repo/source/app/metrics/index.mjs:143-148. The repository
@@ -100,7 +97,7 @@ func (p *languagesPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	if !pluginutil.Truthy(pc.Inputs["plugin_languages"]) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin_languages not enabled",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Sections:      in.sections,
 			Favorites:     []plugins.LanguageStat{},
 			Colors:        map[string]string{},
@@ -120,21 +117,10 @@ func (p *languagesPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	// Per-language accumulators. counts tracks how many repositories
 	// surfaced each language (after aliasing) so the upstream `count`
 	// field stays accurate when aliases collapse two languages into one.
-	// Upstream `repositories_forks: no` is the default (org_repo/source/
-	// plugins/base/metadata.yml line 88). Without this filter, language
-	// stats from forked repos (e.g. a fork of a large EJS codebase)
-	// pollute the user's distribution with code they didn't write.
-	// Mirror upstream's default by skipping forks unless the caller
-	// explicitly opts in via `plugin_repositories_forks` / `repositories_forks`.
-	includeForks := pluginutil.Truthy(pc.Inputs["plugin_repositories_forks"]) ||
-		pluginutil.Truthy(pc.Inputs["repositories_forks"])
-
+	// The list already leaves forks out unless repositories_forks is set.
 	totals := map[string]*acc{}
 	for _, repo := range repos {
-		if pluginutil.RepoInSet(repo.NameWithOwner, in.skipped) {
-			continue
-		}
-		if repo.IsFork && !includeForks {
+		if in.skipped.HasRepository(repo) {
 			continue
 		}
 		seen := map[string]struct{}{}
@@ -260,10 +246,7 @@ func rankLanguages(totals map[string]*acc, in inputs) ([]plugins.LanguageStat, p
 	})
 
 	limit := in.limit
-	if limit < 0 {
-		limit = 0
-	}
-	if limit > len(stats) {
+	if limit <= 0 || limit > len(stats) {
 		limit = len(stats)
 	}
 	favorites := append([]plugins.LanguageStat(nil), stats[:limit]...)
@@ -303,9 +286,9 @@ func canonicalLanguage(name string, aliases map[string]string) string {
 // applied per contracts/plugin-p1-mvp.md §1.1.
 func parseInputs(in map[string]any) inputs {
 	out := inputs{
-		limit:    8,
-		other:    true,
-		sections: []string{"most-used"},
+		limit:    pluginutil.DefaultInt("plugin_languages_limit"),
+		other:    pluginutil.ReadBoolDefault(in, "plugin_languages_other"),
+		sections: pluginutil.DefaultCSV("plugin_languages_sections"),
 		ignored:  map[string]struct{}{},
 		skipped:  pluginutil.ReadSkippedRepos(in, "plugin_languages_skipped"),
 		aliases:  map[string]string{},
@@ -316,9 +299,6 @@ func parseInputs(in map[string]any) inputs {
 	}
 	if v, ok := in["plugin_languages_threshold"]; ok {
 		out.threshold = parseThreshold(fmt.Sprint(v))
-	}
-	if v, ok := in["plugin_languages_other"]; ok {
-		out.other = pluginutil.Truthy(v)
 	}
 	for _, s := range pluginutil.ReadCSV(in, "plugin_languages_ignored") {
 		out.ignored[s] = struct{}{}
@@ -338,16 +318,16 @@ func parseInputs(in map[string]any) inputs {
 		}
 		out.colors[from] = to
 	}
-	if v, ok := in["plugin_languages_sections"]; ok {
-		out.sections = pluginutil.ReadCSVValue(v)
+	if _, ok := in["plugin_languages_sections"]; ok {
+		out.sections = pluginutil.ReadCSV(in, "plugin_languages_sections")
 		if len(out.sections) == 0 {
-			out.sections = []string{"most-used"}
+			out.sections = pluginutil.DefaultCSV("plugin_languages_sections")
 		}
 	}
 	// 011 v2: plugin_languages_details — mjun0812 uses
 	// "bytes-size, percentage, lines".
-	if v, ok := in["plugin_languages_details"]; ok {
-		out.details = pluginutil.ReadCSVValue(v)
+	if _, ok := in["plugin_languages_details"]; ok {
+		out.details = pluginutil.ReadCSV(in, "plugin_languages_details")
 	}
 	return out
 }
@@ -386,9 +366,7 @@ func splitPair(s, sep string) (string, string, bool) {
 }
 
 // resolveRepositoryList reads the paged repository accumulator via the
-// shared dataprovider (#603), falling back to
-// pc.Data.Computed.RepositoryList for unit tests that build
-// PluginContext by hand without wiring a Provider.
+// shared dataprovider (#603).
 //
 // In repository-template mode (Account == AccountRepository) the
 // Provider's Repositories accessor returns the synthesized
@@ -396,26 +374,14 @@ func splitPair(s, sep string) (string, string, bool) {
 // dataprovider.synthesizeRepoResult), so callers can dispatch through
 // Provider in both modes without a special case.
 func resolveRepositoryList(ctx context.Context, pc *plugins.PluginContext) []plugins.Repository {
-	if pc == nil {
+	repos, err := pc.Provider.Repositories(ctx)
+	if err != nil {
+		// Surface the failure instead of silently degrading to an
+		// empty card: record it on the shared accumulator so
+		// engine.collectPluginErrors logs it and honours
+		// plugins_errors_fatal (mirrors the base/header contract).
+		pc.Data.AppendError(fmt.Errorf("languages: repositories fetch: %w", err))
 		return nil
 	}
-	if pc.Provider != nil {
-		repos, err := pc.Provider.Repositories(ctx)
-		switch {
-		case err != nil:
-			// Surface the failure instead of silently degrading to an
-			// empty card: record it on the shared accumulator so
-			// engine.collectPluginErrors logs it and honours
-			// plugins_errors_fatal (mirrors the base/header contract).
-			if pc.Data != nil {
-				pc.Data.AppendError(fmt.Errorf("languages: repositories fetch: %w", err))
-			}
-		case repos != nil:
-			return repos
-		}
-	}
-	if pc.Data != nil {
-		return pc.Data.Computed.RepositoryList
-	}
-	return nil
+	return repos
 }

@@ -4,31 +4,29 @@
 // pc.Data.Computed.RepositoryList.
 //
 // MVP scope (Phase 3 US1):
-//   - Featured: filter by `_forks` / `_skipped` and sort by `_order`
-//     (stars / forks / watchers).
-//   - Random: Fisher-Yates over Featured when `_random=true`.
-//   - Starred (012): fetched from `/users/<login>/starred` when
-//     `_starred=true`. Falls back to the Featured-copy placeholder
-//     when REST is unavailable (test paths / no token).
+//   - Featured: filter by `_forks` / `_skipped` and sort by stars.
+//   - Pinned: the first `_pinned` repositories the rendered account
+//     pinned that are not explicitly featured, as upstream.
+//   - Starred: the `_starred` count of the user's own repositories
+//     with the most stars, as upstream.
+//   - Random: the `_random` count of the user's own repositories, in
+//     shuffled order, as upstream.
 //
 // Inputs accepted for upstream-compat but NOT yet wired in this MVP:
 //   - `plugin_repositories_affiliations`: parsed but ignored. Base
 //     surfaces OWNER repositories regardless. Future US2 work will
 //     route this through a dedicated GraphQL query.
-//   - `plugin_repositories_pinned`: when set, the corresponding Result
-//     section is populated by reusing Featured as a placeholder. The
-//     dedicated `user.pinnedItems` GraphQL fragment lands in the 013 PR.
+//
+// `_order` orders the sections, not the repositories in them; the
+// partial applies it.
 package repositories
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"math/rand/v2"
-	"net/http"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
@@ -62,6 +60,9 @@ type Result struct {
 	Pinned        []plugins.Repository `json:"pinned,omitempty"`
 	Starred       []plugins.Repository `json:"starred,omitempty"`
 	Random        []plugins.Repository `json:"random,omitempty"`
+	// Order lists the lowercased section names of
+	// plugin_repositories_order, in display order.
+	Order []string `json:"-"`
 }
 
 // IsSkipped lets the classic dispatcher (and any duck-typed consumer)
@@ -69,12 +70,12 @@ type Result struct {
 func (r *Result) IsSkipped() bool { return r != nil && r.Skipped }
 
 type inputs struct {
-	order        string
-	pinned       bool
-	starred      bool
-	random       bool
+	order        []string
+	pinned       int
+	starred      int
+	random       int
 	includeForks bool
-	skipped      map[string]struct{}
+	skipped      pluginutil.SkippedRepos
 	affiliations map[string]struct{}
 	// featured pins specific repositories to the Featured set, matching
 	// upstream's `plugin_repositories_featured` (comma-separated
@@ -82,16 +83,16 @@ type inputs struct {
 	// means "auto-pick from owner-affiliated repos" (Go extension).
 	featured []string
 	limit    int
+	// hidePrivate leaves private repositories out of every section
+	// unless repositories_private is show.
+	hidePrivate bool
 }
 
 func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin disabled",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Featured:      []plugins.Repository{},
 		}, nil
 	}
@@ -122,13 +123,16 @@ func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 		if !in.includeForks && r.IsFork {
 			continue
 		}
-		if pluginutil.RepoInSet(r.NameWithOwner, in.skipped) {
+		if in.skipped.HasRepository(r) {
+			continue
+		}
+		if in.hidePrivate && r.IsPrivate() {
 			continue
 		}
 		filtered = append(filtered, r)
 	}
 
-	sortRepositories(filtered, in.order)
+	sortByStars(filtered)
 	// Featured selection:
 	//   - explicit list via `plugin_repositories_featured`: pick those
 	//     names in the order they were specified (matches upstream
@@ -143,169 +147,96 @@ func (p *repositoriesPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 		featured = featured[:in.limit]
 	}
 
-	res := &Result{Featured: featured}
-	if in.random {
-		res.Random = randomSubset(featured, in.limit, p.shuffle)
+	res := &Result{Featured: featured, Order: in.order}
+	// processed holds the repositories already shown in an earlier
+	// section, which the starred and random sections skip, as upstream.
+	processed := map[string]struct{}{}
+	if len(in.featured) > 0 {
+		markProcessed(processed, featured)
 	}
-	if in.pinned {
-		// Spec 013: real viewer.pinnedItems GraphQL fetch. When the
-		// GraphQL client is unavailable (test paths / dryrun-no-token CLI)
-		// fall back to the Featured copy for M4 baseline compatibility.
-		if pc.GraphQL == nil {
-			res.Pinned = featured
+	if in.pinned > 0 {
+		pinned, perr := fetchPinned(ctx, pc, in.hidePrivate)
+		if perr != nil {
+			pc.Data.AppendError(xerrors.NewRetryableError(perr))
+			res.Pinned = nil
 		} else {
-			pinned, perr := fetchPinned(ctx, pc)
-			if perr != nil {
-				pc.Data.AppendError(xerrors.NewRetryableError(perr))
-				res.Pinned = nil
-			} else {
-				res.Pinned = pinned
-			}
+			res.Pinned = takeUnprocessed(pinned, in.pinned, processed)
+			// As upstream, pinned repositories past the count stay out
+			// of the starred and random sections too.
+			markProcessed(processed, pinned)
 		}
 	}
-	if in.starred {
-		res.Starred = resolveStarred(ctx, pc, featured, in.limit)
+	if in.starred > 0 {
+		res.Starred = pickStarred(repos, in.starred, in.includeForks, in.hidePrivate, processed)
+	}
+	if in.random > 0 {
+		shuffled := slices.Clone(filtered)
+		p.shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		res.Random = takeUnprocessed(shuffled, in.random, processed)
 	}
 	return res, nil
 }
 
-// starredFetchTimeout caps the single REST request to `/users/<login>/starred`.
-// Mirrors the per-request timeout used by `languages.indepth`.
-const starredFetchTimeout = 30 * time.Second
+// starredCandidatesExtra is how many repositories beyond the requested
+// count upstream's starred query fetches, so that ones already shown
+// can be skipped.
+const starredCandidatesExtra = 10
 
-// resolveStarred returns the value to assign to Result.Starred when the
-// `plugin_repositories_starred` input is truthy. Three paths:
-//
-//  1. REST + login available → live fetch from `/users/<login>/starred`.
-//     On HTTP failure: log via *RetryableError on Data.Errors and return
-//     nil (the section is suppressed in the JSON via omitempty).
-//  2. REST nil but login present → fall back to the M4 baseline placeholder
-//     (Featured copy) for test paths and no-token CLI invocations.
-//  3. Login empty → return an empty slice (no network call).
-func resolveStarred(ctx context.Context, pc *plugins.PluginContext, featured []plugins.Repository, limit int) []plugins.Repository {
-	login := ""
-	if u := resolveUserFromProvider(ctx, pc); u != nil {
-		login = u.Login
-	}
-	if login == "" {
-		return []plugins.Repository{}
-	}
-	if pc.REST == nil {
-		// FR-006: keep the M4 baseline placeholder for non-REST paths
-		// (unit tests that don't construct a REST client, dryrun-no-token
-		// flows, etc.) so the partial still renders something.
-		return featured
-	}
+// starredCandidatesMax is the largest page upstream's starred query
+// fetches.
+const starredCandidatesMax = 100
 
-	reqCtx, cancel := context.WithTimeout(ctx, starredFetchTimeout)
-	defer cancel()
-	starred, err := fetchStarred(reqCtx, pc.REST, login, limit)
-	if err != nil {
-		pc.Data.AppendError(xerrors.NewRetryableError(fmt.Errorf("repositories.starred: %w", err)))
-		return nil
-	}
-	return starred
-}
-
-// starredREST is the subset of *githubapi.REST that fetchStarred needs.
-// Defining the interface here (instead of taking *REST directly) keeps
-// the helper unit-testable without spinning up a mock transport — see
-// the table-test cases that supply an in-memory stub.
-type starredREST interface {
-	Get(ctx context.Context, path string, extra http.Header) ([]byte, *http.Response, error)
-}
-
-// Compile-time assertion: *githubapi.REST satisfies starredREST.
-var _ starredREST = (*githubapi.REST)(nil)
-
-// rawStarredRepo mirrors the subset of the GitHub REST repository payload
-// (`GET /users/{login}/starred`) that maps onto plugins.Repository.
-// Fields not on this list (license, homepage, default_branch, etc.) are
-// deliberately ignored — the partial doesn't render them.
-type rawStarredRepo struct {
-	NameWithOwner string `json:"full_name"`
-	Description   string `json:"description"`
-	HTMLURL       string `json:"html_url"`
-	Private       bool   `json:"private"`
-	Fork          bool   `json:"fork"`
-	Stars         int    `json:"stargazers_count"`
-	Forks         int    `json:"forks_count"`
-	Watchers      int    `json:"watchers_count"`
-	Language      string `json:"language"`
-}
-
-// fetchStarred calls the REST starred endpoint and returns the mapped
-// repository slice, truncated to limit. Returns an error when the
-// transport fails or the response status is non-2xx; the caller wraps
-// it in a *RetryableError before recording.
-func fetchStarred(ctx context.Context, rest starredREST, login string, limit int) ([]plugins.Repository, error) {
-	const perPage = 100
-	path := fmt.Sprintf("/users/%s/starred?per_page=%d&sort=created&direction=desc", login, perPage)
-	body, resp, err := rest.Get(ctx, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, fmt.Errorf("nil response for %s", path)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: status %d", path, resp.StatusCode)
-	}
-	var raw []rawStarredRepo
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
-	}
-	if limit > 0 && len(raw) > limit {
-		raw = raw[:limit]
-	}
-	out := make([]plugins.Repository, 0, len(raw))
-	for _, r := range raw {
-		vis := "public"
-		if r.Private {
-			vis = "private"
+// pickStarred returns up to count of the user's repositories with the
+// most stars, forks included only when includeForks is set and private
+// repositories left out when hidePrivate is set, skipping those in
+// processed. Like upstream it considers only the min(count+10, 100)
+// repositories with the most stars.
+func pickStarred(repos []plugins.Repository, count int, includeForks, hidePrivate bool, processed map[string]struct{}) []plugins.Repository {
+	candidates := make([]plugins.Repository, 0, len(repos))
+	for _, repo := range repos {
+		if (repo.IsFork && !includeForks) || (hidePrivate && repo.IsPrivate()) {
+			continue
 		}
-		entry := plugins.Repository{
-			NameWithOwner: r.NameWithOwner,
-			Description:   r.Description,
-			URL:           r.HTMLURL,
-			Visibility:    vis,
-			IsFork:        r.Fork,
-			Stars:         r.Stars,
-			Forks:         r.Forks,
-			Watchers:      r.Watchers,
-		}
-		if r.Language != "" {
-			entry.Language = &plugins.LanguageStat{Name: r.Language}
-		}
-		out = append(out, entry)
+		candidates = append(candidates, repo)
 	}
-	return out, nil
+	sortByStars(candidates)
+	candidates = candidates[:min(len(candidates), count+starredCandidatesExtra, starredCandidatesMax)]
+	return takeUnprocessed(candidates, count, processed)
 }
 
-func sortRepositories(s []plugins.Repository, order string) {
-	switch strings.ToLower(order) {
-	case "forks":
-		sort.SliceStable(s, func(i, j int) bool {
-			if s[i].Forks != s[j].Forks {
-				return s[i].Forks > s[j].Forks
-			}
-			return s[i].NameWithOwner < s[j].NameWithOwner
-		})
-	case "watchers":
-		sort.SliceStable(s, func(i, j int) bool {
-			if s[i].Watchers != s[j].Watchers {
-				return s[i].Watchers > s[j].Watchers
-			}
-			return s[i].NameWithOwner < s[j].NameWithOwner
-		})
-	case "stars", "stargazers", "":
-		sort.SliceStable(s, func(i, j int) bool {
-			if s[i].Stars != s[j].Stars {
-				return s[i].Stars > s[j].Stars
-			}
-			return s[i].NameWithOwner < s[j].NameWithOwner
-		})
+// takeUnprocessed returns, in order, up to count repositories from
+// candidates that are not in processed, and adds them to processed.
+func takeUnprocessed(candidates []plugins.Repository, count int, processed map[string]struct{}) []plugins.Repository {
+	picked := []plugins.Repository{}
+	for _, repo := range candidates {
+		if len(picked) >= count {
+			break
+		}
+		if _, seen := processed[repo.NameWithOwner]; seen {
+			continue
+		}
+		processed[repo.NameWithOwner] = struct{}{}
+		picked = append(picked, repo)
 	}
+	return picked
+}
+
+// markProcessed adds every repository in shown to processed.
+func markProcessed(processed map[string]struct{}, shown []plugins.Repository) {
+	for _, repo := range shown {
+		processed[repo.NameWithOwner] = struct{}{}
+	}
+}
+
+// sortByStars orders repos most-starred first, breaking ties by
+// NameWithOwner.
+func sortByStars(repos []plugins.Repository) {
+	sort.SliceStable(repos, func(i, j int) bool {
+		if repos[i].Stars != repos[j].Stars {
+			return repos[i].Stars > repos[j].Stars
+		}
+		return repos[i].NameWithOwner < repos[j].NameWithOwner
+	})
 }
 
 // selectFeatured implements upstream's
@@ -331,50 +262,33 @@ func selectFeatured(pool []plugins.Repository, ids []string, user *plugins.User)
 	}
 	out := make([]plugins.Repository, 0, len(ids))
 	for _, raw := range ids {
-		nwo := raw
+		nameWithOwner := raw
 		if !strings.Contains(raw, "/") && login != "" {
-			nwo = login + "/" + raw
+			nameWithOwner = login + "/" + raw
 		}
-		if r, ok := index[nwo]; ok {
+		if r, ok := index[nameWithOwner]; ok {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// randomSubset returns at most `limit` repositories drawn from src by
-// shuffling a copy.
-func randomSubset(src []plugins.Repository, limit int, shuffle func(n int, swap func(i, j int))) []plugins.Repository {
-	out := make([]plugins.Repository, len(src))
-	copy(out, src)
-	shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out
-}
-
 func parseInputs(in map[string]any) inputs {
 	out := inputs{
-		order:        "stars",
-		limit:        6,
+		pinned:       pluginutil.ReadIntDefault(in, "plugin_repositories_pinned"),
+		limit:        pluginutil.ReadIntDefault(in, "plugin_repositories_batch"),
 		affiliations: map[string]struct{}{},
 		skipped:      pluginutil.ReadSkippedRepos(in, "plugin_repositories_skipped"),
 	}
-	if v, ok := in["plugin_repositories_order"]; ok {
-		if s, ok := v.(string); ok && s != "" {
-			out.order = s
-		}
+	order := pluginutil.DefaultCSV("plugin_repositories_order")
+	if _, ok := in["plugin_repositories_order"]; ok {
+		order = pluginutil.ReadCSV(in, "plugin_repositories_order")
 	}
-	if v, ok := in["plugin_repositories_pinned"]; ok {
-		out.pinned = pluginutil.Truthy(v)
+	for _, section := range order {
+		out.order = append(out.order, strings.ToLower(section))
 	}
-	if v, ok := in["plugin_repositories_starred"]; ok {
-		out.starred = pluginutil.Truthy(v)
-	}
-	if v, ok := in["plugin_repositories_random"]; ok {
-		out.random = pluginutil.Truthy(v)
-	}
+	out.starred, _ = pluginutil.ReadInt(in, "plugin_repositories_starred")
+	out.random, _ = pluginutil.ReadInt(in, "plugin_repositories_random")
 	if v, ok := in["plugin_repositories_forks"]; ok {
 		out.includeForks = pluginutil.Truthy(v)
 	}
@@ -382,44 +296,58 @@ func parseInputs(in map[string]any) inputs {
 		out.affiliations[strings.ToUpper(s)] = struct{}{}
 	}
 	out.featured = pluginutil.ReadCSV(in, "plugin_repositories_featured")
-	if v, ok := pluginutil.ReadInt(in, "plugin_repositories_batch"); ok {
-		out.limit = v
-	}
+	out.hidePrivate = pluginutil.HidePrivate(in)
 	return out
 }
 
-// fetchPinned executes the spec-013 viewer.pinnedItems GraphQL query
-// and maps each Repository node to a plugins.Repository. Gist nodes
-// (the other PinnableItem variant) are skipped — the union path is
-// covered by the schema for exhaustiveness but the projection only
-// emits repository fields.
-func fetchPinned(ctx context.Context, pc *plugins.PluginContext) ([]plugins.Repository, error) {
-	resp, err := pc.GraphQL.ViewerPinnedItems(ctx, 6)
-	if err != nil {
-		return nil, err
+// fetchPinned reads the repositories the rendered account pinned on its
+// profile: user.pinnedItems for a user, organization.pinnedItems for an
+// organization, since user(login:) does not resolve an organization.
+// Gist nodes (the other PinnableItem variant) are skipped, and private
+// repositories too with hidePrivate.
+func fetchPinned(ctx context.Context, pc *plugins.PluginContext, hidePrivate bool) ([]plugins.Repository, error) {
+	login := pluginutil.LoginFromInputs(pc.Inputs)
+	var pinned []*githubapi.PinnedRepository
+	if plugins.IsOrganization(ctx, pc.Provider, pc.Logger) {
+		resp, err := pc.GraphQL.OrganizationPinnedItems(ctx, login, pinnedFetchCount)
+		if err != nil {
+			return nil, err
+		}
+		if resp.Organization != nil && resp.Organization.PinnedItems != nil {
+			for _, node := range resp.Organization.PinnedItems.Nodes {
+				if repo, ok := node.(*githubapi.OrganizationPinnedItemsOrganizationPinnedItemsPinnableItemConnectionNodesRepository); ok {
+					pinned = append(pinned, &repo.PinnedRepository)
+				}
+			}
+		}
+	} else {
+		resp, err := pc.GraphQL.UserPinnedItems(ctx, login, pinnedFetchCount)
+		if err != nil {
+			return nil, err
+		}
+		if resp.User != nil && resp.User.PinnedItems != nil {
+			for _, node := range resp.User.PinnedItems.Nodes {
+				if repo, ok := node.(*githubapi.UserPinnedItemsUserPinnedItemsPinnableItemConnectionNodesRepository); ok {
+					pinned = append(pinned, &repo.PinnedRepository)
+				}
+			}
+		}
 	}
-	if resp == nil || resp.Viewer == nil || resp.Viewer.PinnedItems == nil {
-		return []plugins.Repository{}, nil
-	}
-	out := make([]plugins.Repository, 0, len(resp.Viewer.PinnedItems.Nodes))
-	for _, n := range resp.Viewer.PinnedItems.Nodes {
-		if n == nil {
+	out := make([]plugins.Repository, 0, len(pinned))
+	for _, repo := range pinned {
+		if hidePrivate && repo.IsPrivate {
 			continue
 		}
-		repo, ok := pinnableToRepository(n)
-		if !ok {
-			continue
-		}
-		out = append(out, repo)
+		out = append(out, pinnedToRepository(repo))
 	}
 	return out, nil
 }
 
-func pinnableToRepository(node githubapi.ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesPinnableItem) (plugins.Repository, bool) {
-	r, ok := node.(*githubapi.ViewerPinnedItemsViewerUserPinnedItemsPinnableItemConnectionNodesRepository)
-	if !ok {
-		return plugins.Repository{}, false
-	}
+// pinnedFetchCount is how many pinned repositories upstream fetches,
+// GitHub's limit on pinned items.
+const pinnedFetchCount = 6
+
+func pinnedToRepository(r *githubapi.PinnedRepository) plugins.Repository {
 	desc := ""
 	if r.Description != nil {
 		desc = *r.Description
@@ -461,13 +389,11 @@ func pinnableToRepository(node githubapi.ViewerPinnedItemsViewerUserPinnedItemsP
 		}
 		repo.Language = &plugins.LanguageStat{Name: r.PrimaryLanguage.Name, Color: color}
 	}
-	return repo, true
+	return repo
 }
 
 // resolveRepositoryList reads the paged repository accumulator via the
-// shared dataprovider (#603), falling back to
-// pc.Data.Computed.RepositoryList for unit tests that build
-// PluginContext by hand without wiring a Provider.
+// shared dataprovider (#603); nil when the fetch fails.
 //
 // In repository-template mode (Account == AccountRepository) the
 // Provider's Repositories accessor already returns the synthesized
@@ -475,34 +401,21 @@ func pinnableToRepository(node githubapi.ViewerPinnedItemsViewerUserPinnedItemsP
 // dataprovider.synthesizeRepoResult), so callers can dispatch through
 // Provider in both modes without a special case.
 func resolveRepositoryList(ctx context.Context, pc *plugins.PluginContext) []plugins.Repository {
-	if pc == nil {
+	// plugin_repositories_forks, not repositories_forks, decides
+	// whether this plugin shows forks, as upstream.
+	repos, err := pc.Provider.AllRepositories(ctx)
+	if err != nil {
 		return nil
 	}
-	if pc.Provider != nil {
-		if repos, err := pc.Provider.Repositories(ctx); err == nil && repos != nil {
-			return repos
-		}
-	}
-	if pc.Data != nil {
-		return pc.Data.Computed.RepositoryList
-	}
-	return nil
+	return repos
 }
 
 // resolveUserFromProvider reads the user profile via the shared
-// dataprovider (#603), falling back to pc.Data.User for unit tests
-// that build PluginContext by hand without wiring a Provider.
+// dataprovider (#603); nil when the fetch fails.
 func resolveUserFromProvider(ctx context.Context, pc *plugins.PluginContext) *plugins.User {
-	if pc == nil {
+	u, err := pc.Provider.User(ctx)
+	if err != nil {
 		return nil
 	}
-	if pc.Provider != nil {
-		if u, err := pc.Provider.User(ctx); err == nil && u != nil {
-			return u
-		}
-	}
-	if pc.Data != nil {
-		return pc.Data.User
-	}
-	return nil
+	return u
 }

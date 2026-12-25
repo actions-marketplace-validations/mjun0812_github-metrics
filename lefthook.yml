@@ -1,8 +1,8 @@
 # lefthook configuration for github-metrics.
 #
 # Install once per checkout with:
-#   make tools         # installs lefthook + gofumpt + golangci-lint + govulncheck
-#   make hooks-install # wires the git hook
+#   mise install            # installs every tool pinned in mise.toml
+#   mise run hooks-install  # wires the git hook
 #
 # After install the hook fires automatically on `git commit` and runs
 # the same format + lint pipeline CI runs, so a contributor never has
@@ -11,18 +11,60 @@
 # Bypass (do NOT make a habit): `git commit --no-verify`.
 #
 # Run every hook manually over the whole tree:
-#   make hooks-run
+#   mise run hooks-run
 
 pre-commit:
   parallel: true
   jobs:
     - name: gofumpt
       glob: "*.go"
-      exclude: ['^.*graphql_gen\.go$']
+      exclude:
+        - "*graphql_gen.go"
       # gofumpt rewrites files in place; lefthook re-stages the result
       # so the commit gets the formatted version.
       run: gofumpt -w {staged_files}
       stage_fixed: true
+
+    - name: oxfmt
+      glob: "*.{md,yml,yaml,json}"
+      # oxfmt applies the .oxfmtrc.json exclusions to the staged list as
+      # well; --no-error-on-unmatched-pattern keeps the job green when
+      # every staged file is excluded.
+      run: oxfmt --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+
+    - name: editorconfig-checker
+      # Checks the staged files against .editorconfig, which unsets every
+      # rule for binary files and docs/original_examples. -ignore-defaults
+      # drops the checker's built-in exclude list, which would otherwise
+      # skip every .svg (the rendered cards and goldens) and go.mod/go.sum.
+      run: editorconfig-checker -ignore-defaults {staged_files}
+
+    - name: typos
+      # --force-exclude applies the .typos.toml exclusions to the staged
+      # files, which are otherwise checked because they are named.
+      run: typos --force-exclude {staged_files}
+
+    - name: arbitre
+      glob: ".github/workflows/*.{yml,yaml}"
+      run: arbitre {staged_files}
+
+    - name: shellcheck
+      glob: "*.sh"
+      run: shellcheck {staged_files}
+
+    - name: rumdl
+      glob: "*.md"
+      # Applies the .rumdl.toml excludes to named files too.
+      run: rumdl check {staged_files}
+
+    - name: agnix
+      glob:
+        - "AGENTS.md"
+        - "CLAUDE.md"
+        - ".claude/**"
+        - "skills/**"
+      run: agnix .
 
     - name: go-vet
       glob: "*.go"
@@ -61,6 +103,28 @@ pre-commit:
         fi
       stage_fixed: true
 
+    - name: skill-refs-drift
+      # When plugin metadata.yml, markdown.go or the generator changes,
+      # regenerate skills/github-metrics/references/ and re-stage so the
+      # bundled agent skill references never drift.
+      glob:
+        - "assets/plugins/*/metadata.yml"
+        - "internal/plugins/*/markdown.go"
+        - "internal/tools/gen-skill-refs/*.go"
+      run: |
+        go run ./internal/tools/gen-skill-refs
+        if [ -n "$(git status --porcelain -- \
+          skills/github-metrics/references/catalog.md \
+          skills/github-metrics/references/core-inputs.md \
+          skills/github-metrics/references/plugins)" ]; then
+          echo "Generated skill references updated; staging the updated copy."
+          git add -- \
+            skills/github-metrics/references/catalog.md \
+            skills/github-metrics/references/core-inputs.md \
+            skills/github-metrics/references/plugins
+        fi
+      stage_fixed: true
+
 pre-push:
   parallel: true
   jobs:
@@ -71,6 +135,28 @@ pre-push:
           echo "$unformatted"
           exit 1
         fi
+
+    - name: oxfmt-check
+      # oxfmt reads only the repository's .gitignore, so a bare
+      # `oxfmt --check` also walks local directories ignored through the
+      # global excludes file. Check only the files Git tracks, with the
+      # extensions the pre-commit oxfmt job formats.
+      run: git ls-files -z '*.md' '*.yml' '*.yaml' '*.json' | xargs -0 oxfmt --check
+
+    - name: typos
+      run: typos
+
+    - name: arbitre
+      run: arbitre
+
+    - name: shellcheck
+      run: git ls-files -z '*.sh' | xargs -0 shellcheck
+
+    - name: rumdl
+      run: rumdl check .
+
+    - name: agnix
+      run: agnix .
 
     - name: go-vet
       run: go vet ./...

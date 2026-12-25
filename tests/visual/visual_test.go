@@ -26,9 +26,9 @@
 //   - the distinct-color count clears a small floor — degenerate single-
 //     colour output cannot pass.
 //
-// The suite skips when the resvg binary is unavailable, so the default
-// `go test ./...` run stays green; the CI test-resvg job installs resvg
-// and is what actually exercises this path.
+// The suite skips when no resvg is available (neither the embedded
+// module nor a binary), so a plain `go test ./...` stays green; CI
+// builds the embedded module, so it runs there.
 package visual
 
 import (
@@ -36,7 +36,6 @@ import (
 	"context"
 	"image/png"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"testing"
@@ -65,18 +64,12 @@ var (
 	rootHeightRe = regexp.MustCompile(`<svg\b[^>]*\bheight="([0-9]+)"`)
 )
 
-// withResvg constructs a *render.Resvg or skips the test when the binary
-// is unavailable. Resolution mirrors render.ResvgOpts.normalize
-// (METRICS_RESVG_PATH → PATH), so contributors without resvg still get a
-// green default run while CI's test-resvg job exercises the real
-// rasterization.
+// withResvg constructs a *render.Resvg or skips the test when no resvg
+// is available: neither the embedded module (built by `mise run
+// resvg-wasm`) nor a resvg binary (METRICS_RESVG_PATH or PATH). CI
+// builds the module, so these tests run there.
 func withResvg(t *testing.T) *render.Resvg {
 	t.Helper()
-	if os.Getenv("METRICS_RESVG_PATH") == "" {
-		if _, err := exec.LookPath("resvg"); err != nil {
-			t.Skip("resvg binary unavailable: set METRICS_RESVG_PATH or add resvg to PATH")
-		}
-	}
 	r, err := render.NewResvg(render.ResvgOpts{})
 	if err != nil {
 		t.Skipf("resvg unavailable: %v", err)
@@ -111,7 +104,7 @@ func goldenDir(t *testing.T, rel string) string {
 // package. It is table-driven over the golden files on disk so a newly
 // added golden is covered automatically.
 func TestGoldenRasters(t *testing.T) {
-	r := withResvg(t)
+	resvg := withResvg(t)
 
 	for _, svgPath := range goldenSVGs(t) {
 		name := filepath.Base(svgPath)
@@ -126,12 +119,9 @@ func TestGoldenRasters(t *testing.T) {
 			wantW *= render.RasterScale
 			wantH *= render.RasterScale
 
-			res, err := r.Resize(context.Background(), string(body), render.ResizeOpts{Convert: "png"})
+			res, err := resvg.Resize(context.Background(), string(body), render.ResizeOpts{Convert: "png"})
 			if err != nil {
 				t.Fatalf("Resize(png): %v", err)
-			}
-			if !bytes.HasPrefix(res.Body, []byte("\x89PNG")) {
-				t.Fatalf("output missing PNG magic number; got %x", res.Body[:min(8, len(res.Body))])
 			}
 			img, err := png.Decode(bytes.NewReader(res.Body))
 			if err != nil {
@@ -177,7 +167,7 @@ func TestGoldenRasters(t *testing.T) {
 // TestGoldenSections_NotClipped fails when a section of a golden draws
 // outside the viewport it reported.
 func TestGoldenSections_NotClipped(t *testing.T) {
-	r := withResvg(t)
+	resvg := withResvg(t)
 
 	for _, svgPath := range goldenSVGs(t) {
 		t.Run(filepath.Base(svgPath), func(t *testing.T) {
@@ -185,7 +175,7 @@ func TestGoldenSections_NotClipped(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", svgPath, err)
 			}
-			viewport.AssertNotClipped(t, r, body)
+			viewport.AssertNotClipped(t, resvg, body)
 		})
 	}
 }

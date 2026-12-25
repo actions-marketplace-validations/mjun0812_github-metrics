@@ -1,21 +1,9 @@
-// Package integration_test covers M6 User Story 3 (CLI mode).
-//
-// TestCLI_OctocatSVG_Stdout exercises SC-008: the `metrics-cli`
-// binary run as a CLI with --dryrun --filename - against a mocked
-// GitHub backend MUST emit a valid SVG on stdout within 30 seconds.
-//
-// TestCLI_ConfigYAML_Equivalence covers SC-009: a `--config inputs.yaml`
-// invocation MUST produce byte-identical output to the equivalent
-// `INPUT_<UPPER>` env-driven invocation when all other state matches.
 package integration_test
 
 import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,104 +13,11 @@ import (
 	"time"
 )
 
-// startGitHubMock returns an httptest.Server that answers the minimal
-// REST + GraphQL surface the unified action.Run pipeline hits during
-// a dryrun:
-//
-//	GET /                 → token scopes (X-OAuth-Scopes: repo)
-//	GET /rate_limit       → 5000 remaining
-//	POST /graphql         → canned User / UserRepositories payloads
-//
-// Anything else returns 200 + `{}` so unexpected plugin calls don't
-// fail the test loudly — the test is about CLI plumbing, not plugin
-// fidelity (those are covered in plugin-specific suites).
-func startGitHubMock(t *testing.T) *httptest.Server {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/rate_limit", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"resources":{"core":{"remaining":5000,"limit":5000,"reset":0},"graphql":{"remaining":5000,"limit":5000,"reset":0},"search":{"remaining":30,"limit":30,"reset":0}}}`)
-	})
-	mux.HandleFunc("/graphql", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case bytes.Contains(body, []byte(`"operationName":"User"`)):
-			_, _ = io.WriteString(w, `{"data":{"user":{"databaseId":1,"id":"u","login":"octocat","name":"The Octocat","avatarUrl":"https://x","createdAt":"2008-01-14T04:33:35Z"}}}`)
-		case bytes.Contains(body, []byte(`"operationName":"UserRepositories"`)):
-			_, _ = io.WriteString(w, `{"data":{"user":{"repositories":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}`)
-		default:
-			_, _ = io.WriteString(w, `{"data":{}}`)
-		}
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-OAuth-Scopes", "repo")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{}`)
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// writeCLIConfig writes a temporary YAML config wiring the API URLs
-// to the mock server, enabling use_mocked_data, and setting dryrun so
-// the committer pathway is skipped.
-func writeCLIConfig(t *testing.T, apiBase string) string {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "inputs.yaml")
-	body := fmt.Sprintf(`user: octocat
-template: classic
-output: svg
-filename: '-'
-dryrun: true
-use_mocked_data: true
-github_api_rest: %s
-github_api_graphql: %s/graphql
-`, apiBase, apiBase)
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write yaml: %v", err)
-	}
-	return path
-}
-
-func TestCLI_OctocatSVG_Stdout(t *testing.T) {
-	t.Parallel()
-	srv := startGitHubMock(t)
-	cfgPath := writeCLIConfig(t, srv.URL)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(
-		ctx, actionBin, //nolint:gosec // actionBin is an absolute path from TestMain
-		"--config", cfgPath,
-	)
-	cmd.Env = append(stripGitHubActionsEnv(os.Environ()), "GITHUB_TOKEN=ghp_mock_pat_valid")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("metrics-cli run: %v\nstderr=%s", err, stderr.String())
-	}
-	out := stdout.String()
-	// Banner + the SVG share stdout; the SVG opens with <svg ...>.
-	if !strings.Contains(out, "<svg") {
-		t.Errorf("expected <svg in stdout; got=%q", trunc(out, 400))
-	}
-	if !strings.Contains(out, "</svg>") {
-		t.Errorf("expected </svg> closer in stdout; got=%q", trunc(out, 400))
-	}
-}
-
 // TestCLI_FilenameWritesSingleCombinedSVG locks the pre-#606 CLI
 // compatibility contract: an explicit --filename foo.svg writes exactly
 // that combined SVG file and must not fan out into per-plugin files.
 func TestCLI_FilenameWritesSingleCombinedSVG(t *testing.T) {
 	t.Parallel()
-	srv := startGitHubMock(t)
 
 	dir := t.TempDir()
 	outfile := filepath.Join(dir, "metrics.svg")
@@ -131,11 +26,10 @@ func TestCLI_FilenameWritesSingleCombinedSVG(t *testing.T) {
 template: classic
 output: svg
 filename: %s
-dryrun: true
+output_action: none
 use_mocked_data: true
-github_api_rest: %s
-github_api_graphql: %s/graphql
-`, outfile, srv.URL, srv.URL)
+chrome_header: true
+`, outfile)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatalf("write yaml: %v", err)
 	}
@@ -146,7 +40,7 @@ github_api_graphql: %s/graphql
 		ctx, actionBin, //nolint:gosec // actionBin is an absolute path from TestMain
 		"--config", cfg,
 	)
-	cmd.Env = append(stripGitHubActionsEnv(os.Environ()), "GITHUB_TOKEN=ghp_mock_pat_valid")
+	cmd.Env = append(stripGitHubActionsEnv(os.Environ()), "GITHUB_TOKEN=")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -159,8 +53,8 @@ github_api_graphql: %s/graphql
 		t.Fatalf("read output file: %v", err)
 	}
 	out := string(raw)
-	if !strings.Contains(out, "<svg") || !strings.Contains(out, "</svg>") {
-		t.Fatalf("output file is not an SVG: %q", trunc(out, 400))
+	if !strings.Contains(out, "The Octocat") || !strings.Contains(out, "<svg") || !strings.Contains(out, "</svg>") {
+		t.Fatalf("expected an SVG with the offline profile: %q", trunc(out, 400))
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -178,15 +72,8 @@ github_api_graphql: %s/graphql
 	}
 }
 
-// TestCLI_ConfigYAML_Equivalence verifies that representative inputs
-// produce the same merged Invocation regardless of whether they came
-// from --config YAML, --plugin flags, or INPUT_<UPPER> env vars.
-//
-// We compare bytes of the rendered SVG (mocked deps make the output
-// deterministic given identical inputs).
 func TestCLI_ConfigYAML_Equivalence(t *testing.T) {
 	t.Parallel()
-	srv := startGitHubMock(t)
 
 	// Each pair contains a YAML fragment (must not duplicate baseline
 	// keys) + an equivalent extra flag set. The two MUST produce the
@@ -212,10 +99,10 @@ func TestCLI_ConfigYAML_Equivalence(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fromYAML := stripVolatile(runCLIWithYAML(t, srv.URL, tc.yamlExtra))
-			fromFlags := stripVolatile(runCLIWithFlags(t, srv.URL, tc.flagArgs))
-			if !strings.Contains(fromYAML, "<svg") {
-				t.Fatalf("yaml invocation produced no SVG: %q", trunc(fromYAML, 400))
+			fromYAML := stripVolatile(runCLIWithYAML(t, tc.yamlExtra))
+			fromFlags := stripVolatile(runCLIWithFlags(t, tc.flagArgs))
+			if !strings.Contains(fromYAML, "The Octocat") || !strings.Contains(fromYAML, "<svg") || !strings.Contains(fromYAML, "</svg>") {
+				t.Fatalf("incomplete SVG on stdout: %q", trunc(fromYAML, 400))
 			}
 			if fromYAML != fromFlags {
 				t.Errorf("equivalence broken (yaml vs flags): len yaml=%d, flags=%d", len(fromYAML), len(fromFlags))
@@ -240,7 +127,7 @@ func stripVolatile(svg string) string {
 	return volatileLastUpdated.ReplaceAllString(svg, "Last updated __MASKED__")
 }
 
-func runCLIWithYAML(t *testing.T, apiBase, yamlExtra string) string {
+func runCLIWithYAML(t *testing.T, yamlExtra string) string {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "inputs.yaml")
@@ -250,16 +137,15 @@ output: svg
 filename: '-'
 dryrun: true
 use_mocked_data: true
-github_api_rest: %s
-github_api_graphql: %s/graphql
-%s`, apiBase, apiBase, yamlExtra)
+chrome_header: true
+%s`, yamlExtra)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatalf("write yaml: %v", err)
 	}
 	return execCLI(t, "--config", cfg)
 }
 
-func runCLIWithFlags(t *testing.T, apiBase string, extra []string) string {
+func runCLIWithFlags(t *testing.T, extra []string) string {
 	t.Helper()
 	args := make([]string, 0, 17+len(extra))
 	args = append(
@@ -270,12 +156,8 @@ func runCLIWithFlags(t *testing.T, apiBase string, extra []string) string {
 		"--filename", "-",
 		"--dryrun",
 		"--plugin", "use_mocked_data=true",
-		"--plugin", "github_api_rest="+apiBase,
-		"--plugin", "github_api_graphql="+apiBase+"/graphql",
+		"--plugin", "chrome_header=true",
 	)
-	// `extra` may itself include `--user octocat` which clashes with our
-	// baseline; replace the baseline user when extra carries one. For
-	// the current 4 test pairs the simple append is fine (no clash).
 	args = append(args, extra...)
 	return execCLI(t, args...)
 }
@@ -285,22 +167,14 @@ func execCLI(t *testing.T, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, actionBin, args...) //nolint:gosec // actionBin from TestMain
-	cmd.Env = append(stripGitHubActionsEnv(os.Environ()), "GITHUB_TOKEN=ghp_mock_pat_valid")
+	cmd.Env = append(stripGitHubActionsEnv(os.Environ()), "GITHUB_TOKEN=MOCKED_TOKEN")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("metrics-cli: %v\nstderr=%s", err, stderr.String())
 	}
-	// Strip the banner so we compare just the SVG body. The banner
-	// is variable (timestamps not present, but process-level fields
-	// like the version may shift between runs in CI). The SVG starts
-	// at the first "<svg" occurrence.
-	out := stdout.String()
-	if i := strings.Index(out, "<svg"); i >= 0 {
-		return out[i:]
-	}
-	return out
+	return stdout.String()
 }
 
 func trunc(s string, n int) string {

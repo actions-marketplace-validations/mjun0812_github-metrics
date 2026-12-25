@@ -6,17 +6,21 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
+	"github.com/mjun0812/github-metrics/internal/dataprovider"
 	"github.com/mjun0812/github-metrics/internal/engine"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
@@ -108,14 +112,14 @@ func (g *graphQLFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	// 100 records (or a negative count), which blanks the card. Every
 	// query names its page-size variables `first` / `<x>First`.
 	for name, v := range payload.Variables {
-		n, isNumber := v.(float64)
+		size, isNumber := v.(float64)
 		if !isNumber || !strings.HasSuffix(strings.ToLower(name), "first") {
 			continue
 		}
-		if n < 0 || n > 100 {
+		if size < 0 || size > 100 {
 			return jsonResponse(req, http.StatusOK, fmt.Sprintf(
 				`{"errors":[{"type":"EXCESSIVE_PAGINATION","message":"%s: $%s=%v is outside the 0..100 range GitHub accepts for first"}]}`,
-				payload.OpName, name, n)), nil
+				payload.OpName, name, size)), nil
 		}
 	}
 
@@ -288,8 +292,21 @@ func newEngineDeps(t testing.TB, gqlBody map[string]string) (engine.Deps, *graph
 	if err != nil {
 		t.Fatalf("NewGraphQL: %v", err)
 	}
+	// Every REST path answers 404 until newEngineDepsWithREST
+	// replaces the client.
+	rest, err := githubapi.NewREST(
+		config.NewToken("MOCKED_TOKEN"),
+		"http://mock.localhost",
+		httpx.Options{Transport: githubapi.NewMockTransport(), DisableRetries: true},
+	)
+	if err != nil {
+		t.Fatalf("NewREST: %v", err)
+	}
 	return engine.Deps{
-		GraphQL: gql,
+		GraphQL:    gql,
+		REST:       rest,
+		HTTPClient: newPixelHTTPClient(),
+		Now:        time.Now,
 		// Inject a FakeRenderer so the M3 dispatch path can be
 		// exercised without starting a real browser.
 		Render: &render.FakeRenderer{},
@@ -346,8 +363,7 @@ func TestEngine_ComputeUser(t *testing.T) {
 	})
 
 	res, err := engine.Compute(context.Background(), engine.Request{
-		Login:    "octocat",
-		Template: "noop",
+		Login: "octocat",
 	}, deps)
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
@@ -384,6 +400,31 @@ func TestEngine_ComputeUser(t *testing.T) {
 	}
 }
 
+// TestEngine_ComputeUserLoginFromGitHub replaces a user input that does not
+// exactly match the login GitHub returns with that login, with a
+// warning, before any plugin runs.
+func TestEngine_ComputeUserLoginFromGitHub(t *testing.T) {
+	t.Parallel()
+	deps, _ := newEngineDeps(t, map[string]string{"User": userOctocat})
+	var logs bytes.Buffer
+	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	res, err := engine.Compute(context.Background(), engine.Request{
+		Login:   "OctoCat",
+		Format:  "json",
+		Account: plugins.AccountUser,
+	}, deps)
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	prov, ok := res.Provider.(*dataprovider.Provider)
+	if !ok || prov.Login() != "octocat" {
+		t.Errorf("provider login = %v, want octocat", res.Provider)
+	}
+	if !strings.Contains(logs.String(), "does not exactly match the login GitHub returns") || !strings.Contains(logs.String(), "user=OctoCat") {
+		t.Errorf("log has no warning for the user input:\n%s", logs.String())
+	}
+}
+
 // TestEngine_ComputeOrganization is US5 AS3: organization dispatch
 // uses the GraphQL Organization queries, and the requested AccountUser
 // is overridden with AccountOrganization.
@@ -397,9 +438,8 @@ func TestEngine_ComputeOrganization(t *testing.T) {
 	})
 
 	res, err := engine.Compute(context.Background(), engine.Request{
-		Login:    "github",
-		Template: "noop",
-		Account:  plugins.AccountUser,
+		Login:   "github",
+		Account: plugins.AccountUser,
 	}, deps)
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
@@ -424,4 +464,33 @@ func TestEngine_ComputeOrganization(t *testing.T) {
 	if summary.Count != 12 {
 		t.Errorf("Repositories.Count = %d, want 12", summary.Count)
 	}
+}
+
+// pixelPNG is a 1x1 transparent PNG.
+var pixelPNG = []byte{
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+	0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+	0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+	0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+}
+
+// pixelTransport answers every request with pixelPNG, so images inline
+// without a network.
+type pixelTransport struct{}
+
+func (pixelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"image/png"}},
+		Body:       io.NopCloser(bytes.NewReader(pixelPNG)),
+		Request:    req,
+	}, nil
+}
+
+// newPixelHTTPClient returns an HTTP client that inlines every image
+// as pixelPNG.
+func newPixelHTTPClient() *httpx.Client {
+	return httpx.New(httpx.Options{Transport: pixelTransport{}, DisableRetries: true})
 }

@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/dataprovider"
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
@@ -18,7 +21,9 @@ import (
 	"github.com/mjun0812/github-metrics/internal/plugins/core"
 	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 	"github.com/mjun0812/github-metrics/internal/render"
+	"github.com/mjun0812/github-metrics/internal/sourcecode"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/wasmplugin"
 )
 
 // Request groups the per-call inputs the engine consumes.
@@ -30,12 +35,16 @@ type Request struct {
 	// with Login as `<Login>/<Repo>` to form the GitHub identifier.
 	Repo string
 	// Template is the registered template name to invoke for output.
-	// Pass "noop" (or any registered no-op template) to wire the
-	// pipeline without actually rendering anything (M1 default).
+	// Empty collects the data without rendering it: the output is the
+	// JSON document.
 	Template string
-	// Format is "svg" / "png" / "jpeg" / "json"; the active Template
-	// validates it via Check.
+	// Format is "svg" / "png" / "jpeg" / "json" / "yaml" / "markdown"; the
+	// active Template validates it via Check.
 	Format string
+	// MarkdownTemplate is the text of the markdown template file the
+	// "markdown" format fills (templates.MarkdownOptions.Template).
+	// Empty renders the default document.
+	MarkdownTemplate string
 	// Account hints the kind we are computing for; engine falls back
 	// to AccountUser when empty.
 	Account plugins.AccountKind
@@ -50,6 +59,10 @@ type Request struct {
 	// collected in Result.Data.Plugins[name] and Compute still returns
 	// nil (matching upstream `die=false`).
 	Die bool
+	// fixupFormat, when set, is the format the deferred fixups serve in
+	// place of the output format: the per-plugin runs collect their data
+	// as json but output svg, or markdown that embeds it.
+	fixupFormat string
 }
 
 // Result is the engine's output.
@@ -64,6 +77,7 @@ type Result struct {
 	// values for the corresponding MIME (see [Result.MIME]):
 	//
 	//   application/json   when Request.Format == "json"
+	//   application/yaml   when Request.Format == "yaml"
 	//   image/svg+xml      when Request.Format == "svg"  (Template.Run
 	//                                                     output after
 	//                                                     the decoration
@@ -77,6 +91,7 @@ type Result struct {
 	//   image/jpeg         when Request.Format == "jpeg" (resvg PNG
 	//                                                     re-encoded to
 	//                                                     JPEG in Go)
+	//   text/markdown      when Request.Format == "markdown"
 	//
 	// On Renderer failure for png / jpeg paths the dispatch returns
 	// (nil, "") and appends the rasterization error to Result.Errors so
@@ -101,13 +116,23 @@ type Deps struct {
 	HTTPClient *httpx.Client
 	REST       *githubapi.REST
 	GraphQL    *githubapi.GraphQL
+	// Now is the run's clock, which plugins and partials read the
+	// current time from.
+	Now func() time.Time
+	// HistoryClone clones the repositories whose history a plugin
+	// analyzes.
+	HistoryClone plugins.HistoryCloneFunc
 	// Render rasterizes the finalized SVG to PNG / JPEG and is consumed
 	// only when Request.Format ∈ {"png","jpeg"} (svg output skips it).
 	// Nil is permitted: when needed, Compute lazily allocates a default
 	// *render.Resvg on first use. Tests should inject a
-	// *render.FakeRenderer so they never shell out to resvg. JSON- and
+	// *render.FakeRenderer so they never run resvg. JSON- and
 	// svg-format requests never read this field.
 	Render render.Renderer
+	// WASMTransport sends the requests of WASM plugins that declare
+	// hosts; nil uses http.DefaultTransport. Tests set it to answer
+	// from a local server.
+	WASMTransport http.RoundTripper
 }
 
 // Compute drives a single end-to-end run.
@@ -119,12 +144,10 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 		return nil, xerrors.NewInputError("user", errors.New("engine: login is required"))
 	}
 
-	// Template lookup happens before any expensive work. "noop" is a
-	// reserved sentinel for tests; the engine does not require a
-	// registered noop template, it short-circuits straight to the
-	// post-plugin output path.
+	// Template lookup happens before any expensive work. No template
+	// goes straight from the plugins to the JSON output.
 	var tmpl templates.Template
-	if req.Template != "" && req.Template != "noop" {
+	if req.Template != "" {
 		t, err := templates.MustGet(req.Template)
 		if err != nil {
 			return nil, fmt.Errorf("engine: template %q: %w", req.Template, err)
@@ -133,6 +156,11 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 			return nil, fmt.Errorf("engine: template %q check: %w", req.Template, err)
 		}
 		tmpl = t
+	}
+
+	privateMode, modeErr := pluginutil.ReadPrivateMode(req.Inputs)
+	if modeErr != nil {
+		return nil, xerrors.NewInputError("repositories_private", modeErr)
 	}
 
 	data := plugins.NewData()
@@ -175,33 +203,51 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 		deps.REST,
 		deps.Logger,
 		dataprovider.Options{
-			// repositories_skip_private (#656) is a cross-plugin filter
-			// honoured by the account-wide paging fetch in fetch.go.
-			// Repo-mode (synthesizeRepoResult) bypasses it.
-			SkipPrivate: pluginutil.TruthyInput(inputs, "repositories_skip_private"),
+			// Only exclude drops private repositories from the totals;
+			// hide counts them too. Both keep their names from plugins,
+			// which leave out the rows of private repositories.
+			SkipPrivate:  privateMode == pluginutil.PrivateExclude,
+			HidePrivate:  privateMode != pluginutil.PrivateShow,
+			SkippedBy:    func(nameWithOwner string) []string { return pluginutil.SkippedBy(inputs, nameWithOwner) },
+			IncludeForks: pluginutil.TruthyInput(inputs, "repositories_forks"),
 		},
 	)
 
 	// Override AccountUser with AccountOrganization when the login is an
 	// organization, so Data.Account (and the JSON `account`) say so.
-	// Profile is memoized, so plugins reuse this lookup, and an error is
-	// left for them to report.
-	if data.Account == plugins.AccountUser {
-		if prof, err := provider.Profile(ctx); err == nil && prof != nil && prof.Kind == plugins.ProfileKindOrganization {
-			data.Account = plugins.AccountOrganization
+	// A user input that does not exactly match the login GitHub stores
+	// is replaced with that login, which queried data such as the logins
+	// of watchers and stargazers uses, before any plugin compares
+	// against it. Profile is memoized, so plugins reuse this lookup, and
+	// an error is left for them to report.
+	if data.Account != plugins.AccountRepository {
+		if prof, err := provider.Profile(ctx); err == nil && prof != nil {
+			if data.Account == plugins.AccountUser && prof.Kind == plugins.ProfileKindOrganization {
+				data.Account = plugins.AccountOrganization
+			}
+			if login := profileLogin(prof); login != provider.Login() && strings.EqualFold(login, provider.Login()) {
+				deps.Logger.Warn("engine: the user input does not exactly match the login GitHub returns; using the GitHub login",
+					"user", provider.Login(), "login", login)
+				inputs["user"] = login
+				if err := provider.SetLogin(login); err != nil {
+					return nil, fmt.Errorf("engine: %w", err)
+				}
+			}
 		}
 	}
 
 	pc := &plugins.PluginContext{
-		Inputs:     inputs,
-		Logger:     deps.Logger,
-		HTTPClient: deps.HTTPClient,
-		REST:       deps.REST,
-		GraphQL:    deps.GraphQL,
-		Data:       data,
-		Imports:    plugins.NewImports(data),
-		Provider:   provider,
-		Render:     deps.Render,
+		Inputs:       inputs,
+		Logger:       deps.Logger,
+		HTTPClient:   deps.HTTPClient,
+		REST:         deps.REST,
+		GraphQL:      deps.GraphQL,
+		Data:         data,
+		Imports:      plugins.NewImports(data),
+		Provider:     provider,
+		Now:          deps.Now,
+		HistoryClone: deps.HistoryClone,
+		Render:       deps.Render,
 	}
 
 	// Repository-template subject hydration (#605): when the request
@@ -223,6 +269,17 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 			return nil, fmt.Errorf("engine: repo: %w", err)
 		}
 		data.SetRepo(repo)
+		// Replace user and repo inputs that do not exactly match the
+		// owner and name GitHub returns, as for an account.
+		if (repo.Owner != provider.Login() || repo.Name != providerRepo) &&
+			strings.EqualFold(repo.Owner, provider.Login()) && strings.EqualFold(repo.Name, providerRepo) {
+			deps.Logger.Warn("engine: the user and repo inputs do not exactly match the repository GitHub returns; using the GitHub names",
+				"repository", provider.Login()+"/"+providerRepo, "github", repo.Owner+"/"+repo.Name)
+			inputs["user"], inputs["repo"] = repo.Owner, repo.Name
+			if err := provider.SetLogin(repo.Owner); err != nil {
+				return nil, fmt.Errorf("engine: %w", err)
+			}
+		}
 	}
 
 	// Stage 1: core plugin pulls the global config into Data.Config /
@@ -245,9 +302,48 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 		return nil, res.Errors[0]
 	}
 
-	// Stage 3: dispatch the requested output format. M1 was a noop
-	// here; M2 implements [dispatchOutput] which routes "json" to the
-	// engine.Marshal path and "svg"/"png"/"jpeg" to Template.Run. The
+	// Stage 2c: the costly, optional fetches, once every plugin has its
+	// data, so a rate limit they hit leaves nothing a plugin needs out.
+	// They are skipped when a plugin error under die already ends the
+	// request.
+	// The JSON and YAML outputs always write the repository totals, so
+	// they are refined; an error fetching them is reported again when
+	// the output reads them. YAML carries the JSON document, so it runs
+	// the fixups of the json format.
+	format := outputFormat(req, tmpl)
+	if format == "yaml" {
+		format = "json"
+	}
+	if format == "json" {
+		provider.RefineRepositorySummary(ctx)
+	}
+	if req.fixupFormat != "" {
+		format = req.fixupFormat
+	}
+	provider.RunDeferred(ctx, format)
+	// A fixup can set the timezone, so results group dates by it only
+	// now.
+	data.ApplyTimezone()
+
+	// Stage 2d: the WASM plugins, which read the registered plugins'
+	// results from the envelope, so they run once those are all stored,
+	// the fixups included, such as the timezone the profile gives.
+	network := wasmplugin.NewNetwork(deps.Logger, wasmplugin.NetworkOptions{
+		Transport: deps.WASMTransport,
+		Disabled:  wasmNetworkDisabled(inputs, deps),
+	})
+	runWASMPlugins(ctx, pc, network)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("engine: wasm plugins: %w", err)
+	}
+
+	res.Errors = collectPluginErrors(data)
+	if req.Die && len(res.Errors) > 0 {
+		return nil, res.Errors[0]
+	}
+
+	// Stage 3: dispatch the requested output format. [dispatchOutput]
+	// routes "json" to the engine.Marshal path and "svg"/"png"/"jpeg" to Template.Run. The
 	// Provider is propagated so partials can resolve the user /
 	// organization / repository via the shared singleflight cache.
 	pcPartial := &templates.PartialContext{
@@ -255,6 +351,7 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 		Logger:   deps.Logger,
 		Data:     data,
 		Provider: provider,
+		Now:      deps.Now,
 	}
 	output, mime, err := dispatchOutput(ctx, req, deps, tmpl, data, pcPartial, res)
 	if err != nil {
@@ -266,15 +363,29 @@ func Compute(ctx context.Context, req Request, deps Deps) (*Result, error) {
 	return res, nil
 }
 
+// profileLogin returns the login GitHub gives prof, or "" when it has
+// none.
+func profileLogin(prof *plugins.Profile) string {
+	switch {
+	case prof.Kind == plugins.ProfileKindUser && prof.User != nil:
+		return prof.User.Login
+	case prof.Kind == plugins.ProfileKindOrganization && prof.Organization != nil:
+		return prof.Organization.Login
+	default:
+		return ""
+	}
+}
+
 // mergeLogin injects req.Login into the inputs map so plugins that
-// read inputs["user"] see the engine-supplied value. Returns a copy
-// when inputs is non-nil; otherwise allocates a single-key map.
+// read inputs["user"] see the engine-supplied value. A blank user, as
+// the Actions runner sends for an unset input, is replaced too. Returns
+// a copy when inputs is non-nil; otherwise allocates a single-key map.
 func mergeLogin(inputs map[string]any, login string) map[string]any {
 	out := make(map[string]any, len(inputs)+1)
 	for k, v := range inputs {
 		out[k] = v
 	}
-	if _, present := out["user"]; !present {
+	if user, _ := out["user"].(string); strings.TrimSpace(user) == "" {
 		out["user"] = login
 	}
 	return out
@@ -316,7 +427,28 @@ func collectPluginErrors(d *plugins.Data) []error {
 			}
 			return nil
 		})
+		for _, name := range d.ExternalPlugins() {
+			if v, ok := d.GetPlugin(name); ok {
+				if err, isErr := v.(error); isErr {
+					out = append(out, fmt.Errorf("plugin %q: %w", name, err))
+				}
+			}
+		}
 	}
 	out = append(out, d.SnapshotErrors()...)
 	return out
+}
+
+// MockedDeps returns the Deps of a run on mocked data: offline API
+// clients answered from embedded fixtures, an HTTP client and a cloner
+// that never reach the network, and a renderer that does not shell out.
+func MockedDeps() Deps {
+	return Deps{
+		REST:         githubapi.NewMockREST(),
+		GraphQL:      githubapi.NewMockGraphQL(),
+		HTTPClient:   httpx.NewOffline(),
+		Now:          time.Now,
+		HistoryClone: sourcecode.OfflineHistoryClone,
+		Render:       render.NewFakeRenderer(),
+	}
 }

@@ -80,9 +80,6 @@ func colorDotOcticon(color string) string {
 // `<g class="languages-indepth">` carries the per-language byte totals
 // for downstream JSON contract spot-checks. Reports its consumed height.
 func Partial(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -91,8 +88,12 @@ func Partial(_ context.Context, pc *templates.PartialContext) (string, int, erro
 	if !ok || r == nil || r.Skipped {
 		return "", 0, nil
 	}
+	// A completed indepth analysis replaces the repositories'
+	// languages, as upstream replaces languages.stats, even when it
+	// counted nothing or none of its languages is shown, so the bars
+	// never come from commits the analysis did not select.
 	favorites, other := r.Favorites, r.Other
-	if ind, ok := indepthResult(pc); ok && len(ind.Favorites) > 0 {
+	if ind, ok := indepthResult(pc); ok {
 		favorites, other = ind.Favorites, ind.Other
 	}
 	bars := append([]plugins.LanguageStat(nil), favorites...)
@@ -290,9 +291,6 @@ func writeSimpleList(b *strings.Builder, bars []plugins.LanguageStat, top float6
 // the recent progress bar, and the per-language list. Returns the y
 // cursor after the block.
 func writeRecentlyUsedSection(b *strings.Builder, pc *templates.PartialContext, top float64) float64 {
-	if pc == nil || pc.Data == nil {
-		return top
-	}
 	raw, ok := pc.Data.GetPlugin(RecentName)
 	if !ok || raw == nil {
 		return top
@@ -355,24 +353,18 @@ func pluralRepository(n int) string {
 // hasIndepth reports whether the languages.indepth plugin returned a
 // non-skipped result with at least one totalled language.
 func hasIndepth(pc *templates.PartialContext) bool {
-	if pc == nil || pc.Data == nil {
-		return false
-	}
 	raw, ok := pc.Data.GetPlugin(IndepthName)
 	if !ok || raw == nil {
 		return false
 	}
 	r, ok := raw.(*IndepthResult)
-	return ok && r != nil && !r.Skipped && len(r.Total.Bytes) > 0
+	return ok && r != nil && !r.Skipped && r.counted()
 }
 
 // buildIndepthSummary returns the "estimation from N kb of code in M
 // analyzed repositor(y/ies)" string when indepth data is present.
 // Returns ("", false) when no indepth data.
 func buildIndepthSummary(pc *templates.PartialContext) (string, bool) {
-	if pc == nil || pc.Data == nil {
-		return "", false
-	}
 	raw, ok := pc.Data.GetPlugin(IndepthName)
 	if !ok || raw == nil {
 		return "", false
@@ -381,14 +373,15 @@ func buildIndepthSummary(pc *templates.PartialContext) (string, bool) {
 	if !ok || r == nil || r.Skipped {
 		return "", false
 	}
-	var totalBytes int64
+	// Upstream's estimate counts every added byte, the missed ones too.
+	totalBytes := r.Total.Missed.Bytes
 	for _, n := range r.Total.Bytes {
 		totalBytes += n
 	}
 	if totalBytes <= 0 {
 		return "", false
 	}
-	analyzed := len(r.Analyzed)
+	analyzed := r.AnalyzedCount
 	return fmt.Sprintf(
 		"estimation from %s of code in %d analyzed repositor%s",
 		formatBytes(totalBytes), analyzed, pluralRepository(analyzed),
@@ -418,16 +411,13 @@ func formatBytes(n int64) string {
 // blocks have anything to render — used to keep the wrapping <section>
 // from being emitted when ALL three blocks are empty.
 func hasRecentSection(pc *templates.PartialContext) bool {
-	if pc == nil || pc.Data == nil {
-		return false
-	}
 	if raw, ok := pc.Data.GetPlugin(RecentName); ok {
 		if r, ok := raw.(*RecentResult); ok && r != nil && !r.Skipped && len(r.Favorites) > 0 {
 			return true
 		}
 	}
 	if raw, ok := pc.Data.GetPlugin(IndepthName); ok {
-		if r, ok := raw.(*IndepthResult); ok && r != nil && !r.Skipped && len(r.Total.Bytes) > 0 {
+		if r, ok := raw.(*IndepthResult); ok && r != nil && !r.Skipped && r.counted() {
 			return true
 		}
 	}
@@ -487,9 +477,6 @@ func colorOrDefault(c string) string {
 // Details mode rendering). Returns an empty Result if missing — the
 // caller's bars slice is already valid.
 func mustResult(pc *templates.PartialContext) *Result {
-	if pc == nil || pc.Data == nil {
-		return &Result{}
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return &Result{}
@@ -542,6 +529,13 @@ func writeDetailsRows(b *strings.Builder, bars []plugins.LanguageStat, details [
 	showPct := detailIncludes(details, "percentage")
 
 	indepthLines := indepthLinesByLanguage(pc)
+	// The indepth "Other" row, last of the bars, holds the missed lines,
+	// as upstream's does, whatever its name: a language aliased to
+	// "Other" keeps its own row and lines.
+	missedRow := -1
+	if ind, ok := indepthResult(pc); ok && ind.Other.Size > 0 {
+		missedRow = len(bars) - 1
+	}
 
 	maxY := top
 	for col := 0; col < numCols; col++ {
@@ -562,7 +556,11 @@ func writeDetailsRows(b *strings.Builder, bars []plugins.LanguageStat, details [
 
 			parts := make([]string, 0, 3)
 			if showLines {
-				parts = append(parts, fmt.Sprintf("%s lines", partials.FormatCount(indepthLines[lang.Name])))
+				lines := indepthLines[lang.Name]
+				if i == missedRow {
+					lines = indepthMissedLines(pc)
+				}
+				parts = append(parts, fmt.Sprintf("%s lines", partials.FormatCount(lines)))
 			}
 			if showBytes {
 				parts = append(parts, formatBytes(int64(lang.Size)))
@@ -586,9 +584,6 @@ func writeDetailsRows(b *strings.Builder, bars []plugins.LanguageStat, details [
 // indepthResult returns the non-skipped languages.indepth result when
 // present.
 func indepthResult(pc *templates.PartialContext) (*IndepthResult, bool) {
-	if pc == nil || pc.Data == nil {
-		return nil, false
-	}
 	raw, ok := pc.Data.GetPlugin(IndepthName)
 	if !ok || raw == nil {
 		return nil, false
@@ -599,9 +594,6 @@ func indepthResult(pc *templates.PartialContext) (*IndepthResult, bool) {
 
 func indepthLinesByLanguage(pc *templates.PartialContext) map[string]int64 {
 	out := map[string]int64{}
-	if pc == nil || pc.Data == nil {
-		return out
-	}
 	raw, ok := pc.Data.GetPlugin(IndepthName)
 	if !ok || raw == nil {
 		return out
@@ -614,6 +606,15 @@ func indepthLinesByLanguage(pc *templates.PartialContext) map[string]int64 {
 		out[name] = n
 	}
 	return out
+}
+
+// indepthMissedLines returns the lines of the indepth "Other" row: the
+// missed lines, without those of a language it takes over at the limit.
+func indepthMissedLines(pc *templates.PartialContext) int64 {
+	if r, ok := indepthResult(pc); ok {
+		return r.Total.Missed.Lines
+	}
+	return 0
 }
 
 // pluginSizeStat exists to silence go-vet if we ever need to coerce a

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
 	"github.com/mjun0812/github-metrics/internal/engine"
@@ -112,9 +113,11 @@ func newP2Deps(t *testing.T, scopes string) engine.Deps {
 		t.Fatalf("NewREST: %v", err)
 	}
 	return engine.Deps{
-		GraphQL: gql,
-		REST:    rest,
-		Render:  &render.FakeRenderer{},
+		GraphQL:    gql,
+		REST:       rest,
+		HTTPClient: newPixelHTTPClient(),
+		Render:     &render.FakeRenderer{},
+		Now:        time.Now,
 	}
 }
 

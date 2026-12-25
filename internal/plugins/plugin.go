@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
@@ -34,14 +36,17 @@ type PluginContext struct {
 	// Repositories(ctx) / CommitCalendar(ctx) instead of reading the
 	// eagerly-populated Data.User / Data.Organization fields. Concrete
 	// implementation lives in internal/dataprovider; the engine
-	// constructs one per request after template validation. Nil in
-	// legacy code paths and in plugin unit tests that do not exercise
-	// profile-dependent branches.
+	// constructs one per request after template validation.
 	Provider Provider
+	// Now is the run's clock. Plugins read the current time only from it.
+	Now func() time.Time
+	// HistoryClone clones the repositories whose history a plugin
+	// analyzes.
+	HistoryClone HistoryCloneFunc
 	// Render carries the engine's renderer. Only the SVG -> PNG/JPEG
 	// resize pipeline (engine.dispatch.go) consumes this field today;
 	// plugins themselves never type-assert it. Tests inject a
-	// *render.FakeRenderer to avoid shelling out to the resvg binary.
+	// *render.FakeRenderer to avoid running resvg.
 	Render render.Renderer
 }
 
@@ -74,15 +79,93 @@ type Provider interface {
 	CachedContributedTo() (int, bool)
 	Organization(ctx context.Context) (*Organization, error)
 	Repositories(ctx context.Context) ([]Repository, error)
+	// ContributedRepositories returns the first limit repositories on
+	// other accounts that the user committed to, most recently updated
+	// first, private ones treated as Repositories treats them.
+	ContributedRepositories(ctx context.Context, limit int) ([]Repository, error)
+	// AllRepositories is Repositories with the forks that
+	// repositories_forks leaves out.
+	AllRepositories(ctx context.Context) ([]Repository, error)
 	RepositorySummary(ctx context.Context) (*ComputedRepositories, error)
+	// RefineRepositorySummary queues, once, the deferred fixups that
+	// make the watcher and stargazer totals of RepositorySummary exact
+	// and list its distinct watchers and stargazers. Call it only for an
+	// output that shows those totals, as the fixups can cost many
+	// requests.
+	RefineRepositorySummary(ctx context.Context)
 	CommitCalendar(ctx context.Context) (*ContributionCalendar, error)
 	// CachedCommitCalendar returns the CommitCalendar payload when a
 	// call already fetched it, without fetching.
 	CachedCommitCalendar() (*ContributionCalendar, bool)
+	// Events returns the first limit events, or all when limit <= 0, of the
+	// account's public events feed in the order GitHub serves it:
+	// /orgs/{login}/events for an organization, /users/{login}/events
+	// otherwise. GitHub serves at most 300 events. The feed is not sorted
+	// by CreatedAt and the API takes no ordering parameter, so callers
+	// that need date order must sort.
+	Events(ctx context.Context, limit int) ([]Event, error)
+	// CachedEvents returns the events Events has fetched so far, in
+	// feed order, without fetching. It reports false when no page was
+	// fetched.
+	CachedEvents() ([]Event, bool)
+	// CommitFiles returns the files the commit sha of repo, the
+	// repository of an event, changed. PushFiles returns those a
+	// PushEvent without CommitSHAs changed and how many commits it
+	// pushed. Each commit and each push is fetched once. The errors can
+	// name a hidden repository's ID and commits, so callers word them
+	// with Event.FetchError.
+	CommitFiles(ctx context.Context, repo EventRepo, sha string) ([]ChangedFile, error)
+	PushFiles(ctx context.Context, push Event) (files []ChangedFile, commits int, err error)
 	// Repo returns the single repository payload for the M7 repository
 	// template, or (nil, nil) when the Provider is not in repository mode.
 	Repo(ctx context.Context) (*Repo, error)
+	// CloneHidden clones the hidden repository of one that Repositories
+	// or ContributedRepositories returned by passing its URL, which the plugin data does not carry,
+	// to clone. clone sees the URL; the error CloneHidden returns names
+	// the repository PrivateRepoLabel.
+	CloneHidden(ctx context.Context, hidden *HiddenRepository, dst string, clone CloneFunc) (string, error)
+	// Defer queues fixup to run once every plugin has collected its
+	// data and before the output is rendered, so the API limits it may
+	// exhaust cannot leave out data a plugin needs.
+	Defer(fixup Fixup)
 }
+
+// FixupStage orders deferred fixups: every fixup of a stage runs before
+// those of a later stage, also one queued by a running fixup.
+type FixupStage int
+
+const (
+	// FixupMissingData fills in data the output shows that collection
+	// left out.
+	FixupMissingData FixupStage = iota
+	// FixupRefinement makes data already shown more exact.
+	FixupRefinement
+)
+
+// Fixup is a costly fetch Provider.Defer leaves until every plugin has
+// collected its data. Fixups run one at a time, by Stage, then in the
+// order they were queued. Run must leave the data it completes or
+// refines valid when it fails or is cut short, and say so where that
+// data is shown.
+type Fixup struct {
+	Name  string
+	Stage FixupStage
+	// Formats lists the output formats that show what the fixup
+	// fetches; it is skipped for any other. Empty runs it for every
+	// format.
+	Formats []string
+	Run     func(ctx context.Context)
+}
+
+// HistoryCloneFunc clones the repository at url, with its history,
+// into dst and returns the clone's directory. With refs, the
+// repository's other branches and its tags are fetched too, for a
+// :commits range to name.
+type HistoryCloneFunc func(ctx context.Context, dst, url string, refs bool) (string, error)
+
+// CloneFunc clones the repository at url into dst and returns the
+// clone's directory.
+type CloneFunc func(ctx context.Context, dst, url string) (string, error)
 
 // ProfileKind discriminates the union value carried by Profile.
 type ProfileKind string
@@ -116,6 +199,25 @@ func ProfileWithContributions(ctx context.Context, p Provider) (*Profile, error)
 		return nil, err
 	}
 	return &Profile{Kind: ProfileKindUser, User: u}, nil
+}
+
+// SectionRenderer is a plugin result that renders its own card
+// section, as a WASM plugin's result does. Templates call it for the
+// plugins Data.ExternalPlugins lists.
+type SectionRenderer interface {
+	// RenderSVG returns the section's SVG body and the height in px it
+	// consumes. The template wraps the body in the section element that
+	// clips it to the card width and that height.
+	RenderSVG(ctx context.Context) (markup string, height int, err error)
+	// RenderMarkdown returns the section's markdown, or ok false when
+	// the plugin has no markdown form and is embedded as its SVG.
+	RenderMarkdown(ctx context.Context) (body string, ok bool, err error)
+}
+
+// Publisher is a plugin result that gives the value the json output
+// writes under plugins.<name> in place of its own fields.
+type Publisher interface {
+	Published() any
 }
 
 // PluginImports lets a plugin read another plugin's published result
@@ -225,4 +327,21 @@ func Reset() {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	registry = map[string]Plugin{}
+}
+
+// NextFixup removes from queue and returns the fixup to run next: the
+// first queued of the earliest stage. ok is false when queue is empty.
+func NextFixup(queue *[]Fixup) (fixup Fixup, ok bool) {
+	if len(*queue) == 0 {
+		return Fixup{}, false
+	}
+	next := 0
+	for i, queued := range *queue {
+		if queued.Stage < (*queue)[next].Stage {
+			next = i
+		}
+	}
+	fixup = (*queue)[next]
+	*queue = slices.Delete(*queue, next, next+1)
+	return fixup, true
 }

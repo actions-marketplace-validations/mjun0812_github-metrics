@@ -27,16 +27,14 @@ inputs:
     type: number
     default: 200
     min: 1
-    max: 1000
+    max: 300
 
   plugin_habits_skipped:
     description: |
       Skipped repositories
     type: array
-    format:
-      - newline-separated
-      - comma-separated
-    default: ""
+    format: comma-separated
+    default: null
     example: my-repo-1, my-repo-2, owner/repo-3, ...
     inherits: repositories_skipped
 
@@ -60,16 +58,16 @@ inputs:
     description: |
       Charts
 
-      It includes commit activity per hour of day and commit activity per day of week
-      Recent language activity may also displayed (it requires extras features to be enabled for web instances) for historical reasons
+      It includes commit activity per hour of day and commit activity per day of week, and recent language activity
     type: boolean
-    default: yes
+    default: no
     extras:
       - metrics.api.github.overuse
       - metrics.run.tempdir
       - metrics.run.git
 
   plugin_habits_charts_type:
+    warning: not implemented
     description: |
       Charts display type
 

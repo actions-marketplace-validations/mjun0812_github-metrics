@@ -79,7 +79,7 @@ See [`scope.md`](scope.md) for the list and classification of adopted plugins.
 
 ## 4. Templates
 
-Only two templates are registered: **`classic`** (user / organization) and **`repository`** (single repository). `terminal` / `markdown` are not adopted ([`scope.md`](scope.md#31-web-instance-formerly-m5)).
+Only two templates are registered: **`classic`** (user / organization) and **`repository`** (single repository). `terminal` / `markdown` templates are not adopted ([`scope.md`](scope.md#31-web-instance-formerly-m5)); Markdown output is a format of `classic` ([`scope.md` §2.3](scope.md#23-markdown-output)).
 
 ```go
 type Template interface {
@@ -97,7 +97,7 @@ type Template interface {
 
 ## 5. Package layout
 
-```
+```text
 cmd/metrics-cli/       … single entry point (Action / CLI)
 internal/
 ├── action/            … input parsing (ParseInputs / CLIFlags), commit / PR / data-changed

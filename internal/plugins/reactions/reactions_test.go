@@ -1,18 +1,19 @@
 package reactions_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
@@ -20,27 +21,11 @@ import (
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/reactions"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 )
 
-var updateGolden = flag.Bool("update", false, "update golden files")
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, _ := os.Getwd()
-	dir := cwd
-	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatalf("repo root not found")
-	return ""
-}
+// The -update flag is read by golden.Compare via flag.Lookup.
+var _ = flag.Bool("update", false, "update golden files")
 
 type fixedMux struct {
 	mu      sync.Mutex
@@ -98,6 +83,7 @@ func TestRun_AggregatesReactionContent(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true},
 		GraphQL: newGQL(t, body),
+		Now:     time.Now,
 	}
 	out, _ := reactions.Plugin.Run(context.Background(), pc)
 	r := out.(*reactions.Result)
@@ -157,7 +143,7 @@ func TestRun_IgnoredUsers(t *testing.T) {
 			for k, v := range tc.inputs {
 				inputs[k] = v
 			}
-			pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: inputs, GraphQL: newGQL(t, body)}
+			pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: inputs, GraphQL: newGQL(t, body), Now: time.Now}
 			out, err := reactions.Plugin.Run(context.Background(), pc)
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -190,6 +176,7 @@ func TestRun_ClampsConnectionLimitTo100(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true, "plugin_reactions_limit": 200},
 		GraphQL: gql,
+		Now:     time.Now,
 	}
 	if _, err := reactions.Plugin.Run(context.Background(), pc); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -199,6 +186,62 @@ func TestRun_ClampsConnectionLimitTo100(t *testing.T) {
 	}
 	if !strings.Contains(mux.lastReq, `"commentsFirst":100`) {
 		t.Errorf("commentsFirst should clamp to 100; req=%s", mux.lastReq)
+	}
+}
+
+// TestRun_ZeroLimitSkipsConnection checks that, like upstream, a limit
+// of 0 leaves its connection out of the query, and that with both at 0
+// no request is sent.
+func TestRun_ZeroLimitSkipsConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		issues, limit int
+		want          []string
+		wantNoRequest bool
+	}{
+		{"issues", 0, 5, []string{`"withIssues":false`, `"withComments":true`}, false},
+		{"comments", 5, 0, []string{`"withIssues":true`, `"withComments":false`}, false},
+		{"both", 0, 0, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mux := &fixedMux{body: `{"data":{"user":{}}}`}
+			gql, err := githubapi.NewGraphQL(
+				config.NewToken("MOCKED_TOKEN"),
+				"http://mock.localhost/graphql",
+				httpx.Options{Transport: mux, DisableRetries: true},
+			)
+			if err != nil {
+				t.Fatalf("NewGraphQL: %v", err)
+			}
+			pc := &plugins.PluginContext{
+				Data: plugins.NewData(),
+				Inputs: map[string]any{
+					"user":                          "octocat",
+					"plugin_reactions":              true,
+					"plugin_reactions_limit":        tc.limit,
+					"plugin_reactions_limit_issues": tc.issues,
+				},
+				GraphQL: gql,
+				Now:     time.Now,
+			}
+			out, err := reactions.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if r := out.(*reactions.Result); r.Total != 0 || r.Comments != 0 {
+				t.Errorf("Total/Comments = %d/%d; want 0/0", r.Total, r.Comments)
+			}
+			if tc.wantNoRequest && mux.lastReq != "" {
+				t.Errorf("expected no request; got %s", mux.lastReq)
+			}
+			for _, s := range tc.want {
+				if !strings.Contains(mux.lastReq, s) {
+					t.Errorf("request missing %s; req=%s", s, mux.lastReq)
+				}
+			}
+		})
 	}
 }
 
@@ -216,6 +259,7 @@ func TestRun_RelativeDisplayScalesByMax(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true, "plugin_reactions_display": "relative"},
 		GraphQL: newGQL(t, body),
+		Now:     time.Now,
 	}
 	out, _ := reactions.Plugin.Run(context.Background(), pc)
 	r := out.(*reactions.Result)
@@ -234,11 +278,50 @@ func TestRun_DetailsParsed(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true, "plugin_reactions_details": "percentage, count"},
 		GraphQL: newGQL(t, body),
+		Now:     time.Now,
 	}
 	out, _ := reactions.Plugin.Run(context.Background(), pc)
 	r := out.(*reactions.Result)
 	if len(r.Details) != 2 || r.Details[0] != "percentage" || r.Details[1] != "count" {
 		t.Errorf("Details = %v, want [percentage count]", r.Details)
+	}
+}
+
+// TestRun_DetailsDeprecatedBoolean checks the deprecated true and
+// false, as a boolean or as text, read as percentage and as nothing,
+// each with a warning.
+func TestRun_DetailsDeprecatedBoolean(t *testing.T) {
+	t.Parallel()
+	body := `{"data":{"user":{"issues":{"totalCount":0,"nodes":[]},"issueComments":{"totalCount":0,"nodes":[]}}}}`
+	for name, tc := range map[string]struct {
+		value any
+		want  []string
+	}{
+		"boolean true":      {true, []string{"percentage"}},
+		"boolean false":     {false, nil},
+		"text true":         {"TRUE", []string{"percentage"}},
+		"text false":        {"false", nil},
+		"true beside count": {"count, true", []string{"count", "percentage"}},
+		"true repeats":      {"percentage, true", []string{"percentage"}},
+		"true after two":    {"count, percentage, true", []string{"count", "percentage"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			pc := &plugins.PluginContext{
+				Data:    plugins.NewData(),
+				Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true, "plugin_reactions_details": tc.value},
+				GraphQL: newGQL(t, body),
+				Logger:  slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			out, _ := reactions.Plugin.Run(context.Background(), pc)
+			if got := out.(*reactions.Result).Details; !slices.Equal(got, tc.want) {
+				t.Errorf("Details = %v, want %v", got, tc.want)
+			}
+			if !strings.Contains(logs.String(), "deprecated") {
+				t.Errorf("no deprecation warning logged:\n%s", logs.String())
+			}
+		})
 	}
 }
 
@@ -254,6 +337,7 @@ func TestRun_EmptyGraphQLResponsePropagatesError(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"user": "octocat", "plugin_reactions": true},
 		GraphQL: newGQL(t, body),
+		Now:     time.Now,
 	}
 	_, err := reactions.Plugin.Run(context.Background(), pc)
 	if err == nil {
@@ -261,16 +345,6 @@ func TestRun_EmptyGraphQLResponsePropagatesError(t *testing.T) {
 	}
 	if !errors.Is(err, githubapi.ErrEmptyGraphQLResponse) {
 		t.Errorf("errors.Is(ErrEmptyGraphQLResponse) = false; err=%v", err)
-	}
-}
-
-func TestRun_NilGraphQL_Skipped(t *testing.T) {
-	t.Parallel()
-	pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: map[string]any{"user": "octocat", "plugin_reactions": true}}
-	out, _ := reactions.Plugin.Run(context.Background(), pc)
-	r := out.(*reactions.Result)
-	if !r.Skipped {
-		t.Errorf("nil GraphQL should yield Skipped")
 	}
 }
 
@@ -283,7 +357,7 @@ func TestRun_NilGraphQL_Skipped(t *testing.T) {
 func TestRun_PluginDisabled_Skipped(t *testing.T) {
 	t.Parallel()
 	body := `{"data":{"user":null}}`
-	pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: map[string]any{}, GraphQL: newGQL(t, body)}
+	pc := &plugins.PluginContext{Data: plugins.NewData(), Inputs: map[string]any{}, GraphQL: newGQL(t, body), Now: time.Now}
 	out, _ := reactions.Plugin.Run(context.Background(), pc)
 	r := out.(*reactions.Result)
 	if !r.Skipped {
@@ -295,8 +369,8 @@ func TestRun_PluginDisabled_Skipped(t *testing.T) {
 }
 
 // TestRun_NoLogin_Skipped exercises the actual no-login branch:
-// `plugin_reactions: true` (passing the gate) + neither `user` nor
-// `login` set (so `loginFromInputs("") == ""`). The plugin must Skip
+// `plugin_reactions: true` (passing the gate) + no `user` set (so
+// `LoginFromInputs` returns ""). The plugin must Skip
 // with SkippedReason "no login", not "plugin disabled".
 func TestRun_NoLogin_Skipped(t *testing.T) {
 	t.Parallel()
@@ -305,6 +379,7 @@ func TestRun_NoLogin_Skipped(t *testing.T) {
 		Data:    plugins.NewData(),
 		Inputs:  map[string]any{"plugin_reactions": true},
 		GraphQL: newGQL(t, body),
+		Now:     time.Now,
 	}
 	out, _ := reactions.Plugin.Run(context.Background(), pc)
 	r := out.(*reactions.Result)
@@ -332,24 +407,10 @@ func TestPartial_Reactions_Golden(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(reactions.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 	got, _, err := reactions.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "reactions.svg")
-	if *updateGolden {
-		_ = os.MkdirAll(filepath.Dir(gp), 0o755)
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile %s: %v (run with -update)", gp, err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/reactions.svg")
 }

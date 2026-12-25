@@ -13,11 +13,11 @@ inputs:
       GitHub Personal Access Token (Action mode input).
 
       Action mode: pass via `with: token: ${{ secrets.METRICS_TOKEN }}`; the runner forwards it as the `INPUT_TOKEN` env var.
-      CLI mode: omit this input and export `GITHUB_TOKEN` in the shell instead (the `--token` / `--token-env` flags were removed in v3.0).
+      CLI mode: omit this input and export `GITHUB_TOKEN` in the shell instead.
 
       Resolution order: `INPUT_TOKEN` > `GITHUB_TOKEN` env. No scopes are required by default, though some plugins and features may require additional scopes.
 
-      When using a configuration which does not requires a GitHub PAT, it is possible to pass `NOT_NEEDED` instead.
+      When using a configuration which does not require a GitHub PAT, it is possible to pass `NOT_NEEDED` instead.
       When doing so, any settings which defaults on user fetched values will not be templated (e.g. `.user.*`) and will usually need to be set manually.
     type: token
     required: true
@@ -26,27 +26,43 @@ inputs:
     description: |
       GitHub username
 
-      Defaults to [`token`](/source/plugins/core/README.md#token) owner username.
+      Defaults to [`token`](core.md#token) owner username.
     type: string
-    default: ""
+    default: null
     preset: no
 
   repo:
     description: |
       GitHub repository
 
-      This option is only revelant for repositories templates
+      This option is only relevant for repositories templates
     type: string
-    default: ""
+    default: null
+    preset: no
+
+  config:
+    description: |
+      Path of a YAML file of inputs
+
+      The same file the CLI reads with `--config`: nested `plugins:` / `config:` / `committer:` maps flatten into `plugin_*` / `config_*` / `committer_*` inputs, `output:` sets [`config_output`](core.md#config_output), and other top-level keys are inputs as written.
+      The path is relative to the workspace, which needs a checkout first, and it must stay inside the workspace, symlinks included.
+      The file cannot set a token, `github_api_rest`, `github_api_graphql`, `dryrun`, `filename`, `output_dir`, `plugins_wasm`, `plugins_wasm_network` or `plugins_wasm_private`, nor change `output_action` when the workflow sets it to `none`; each one it sets is ignored with a warning.
+
+      Values from the file take precedence over every other `with:` input, as the runner passes declared defaults the same way as values set in the workflow.
+      An input that `with:` sets to something other than its default and the file sets to a different value logs a warning.
+      `--config` takes precedence over this input.
+    type: string
+    default: null
     preset: no
 
   committer_token:
+    warning: not implemented
     description: |
       GitHub Token used to commit metrics
 
       Leave this to `${{ github.token }}` or `${{ secrets.GITHUB_TOKEN }}`, which is a special auto-generated token restricted to current repository scope.
 
-      > 💡 When using [`output_action: gist`](/source/plugins/core/README.md#output_action), it will use [`token`](/source/plugins/core/README.md#token) instead, since gists are outside of scope
+      > 💡 When using [`output_action: gist`](core.md#output_action), it will use [`token`](core.md#token) instead, since gists are outside of scope
     type: token
     default: ${{ github.token }}
 
@@ -54,9 +70,9 @@ inputs:
     description: |
       Target branch
 
-      Defaults to current repository default branch
+      Defaults to the branch the workflow runs on, or the repository default branch when it runs on a tag or pull request
     type: string
-    default: ""
+    default: null
 
   committer_message:
     description: |
@@ -66,20 +82,33 @@ inputs:
     type: string
     default: Update ${filename} - [Skip GitHub Action]
 
+  committer_author:
+    description: |
+      Commit author name
+    type: string
+    default: metrics[bot]
+
+  committer_email:
+    description: |
+      Commit author email
+    type: string
+    default: metrics@noreply.localhost
+
   committer_gist:
+    warning: not implemented
     description: |
       Gist id
 
-      Specify an existing gist id (can be retrieved from its URL) when using [`output_action: gist`](/source/plugins/core/README.md#output_action).
+      Specify an existing gist id (can be retrieved from its URL) when using [`output_action: gist`](core.md#output_action).
     type: string
-    default: ""
+    default: null
     preset: no
 
   filename:
     description: |
       Output path
 
-      When using an asterisk (`*`), correct extension will automatically be applied according to [`config_output`](/source/plugins/core/README.md#config_output) value
+      When using an asterisk (`*`), correct extension will automatically be applied according to [`config_output`](core.md#config_output) value
     type: string
     default: github-metrics.*
 
@@ -87,20 +116,21 @@ inputs:
     description: |
       Per-plugin SVG output directory (default mode)
 
-      When `combined` is not set, each plugin renders into `<output_dir>/<plugin>.svg`.
+      In per-plugin mode, each plugin renders into `<output_dir>/<plugin>.svg`.
     type: string
     default: ./metrics-renders/
 
   combined:
     description: |
-      Render a single combined SVG instead of per-plugin files
+      Render a single combined output instead of per-plugin files
 
-      When `yes`, renders all enabled plugins into a single SVG file specified by `filename`,
-      and the result is handed to the committer (`output_action`) for repo write-back.
+      When `yes`, renders all enabled plugins into a single file at [`filename`](core.md#filename),
+      in the format [`config_output`](core.md#config_output) selects, and the result is handed
+      to the committer (`output_action`) for repo write-back.
 
-      Per-plugin mode (the default in v1.x) does NOT support `output_action` other than
-      `none` — pass `combined: yes` if you rely on the action to commit / open PRs / push
-      to a gist. Setting `filename` to a non-default value or `-` also forces combined mode.
+      Per-plugin mode supports no `output_action` other than `none`; pass `combined: yes`
+      for the action to commit or open a pull request. Setting `filename` to a non-default
+      value or `-`, or `config_output` to `json` or `yaml`, also forces combined mode.
     type: boolean
     default: 'no'
 
@@ -108,30 +138,33 @@ inputs:
     description: |
       Markdown template path
 
-      It can be either a local path or a full link (e.g. https://raw.githubusercontent.com)
+      Used with [`config_output: markdown`](core.md#config_output). Each `<!-- github-metrics:<plugin> -->` marker, or `<!-- github-metrics:<plugin>:start -->` / `<!-- github-metrics:<plugin>:end -->` pair, is replaced by that plugin's section, and `<!-- github-metrics:all -->` by every section. The output keeps the pairs, so a file can be both the template and the [`filename`](core.md#filename). When the default file is absent, the output is every section in plugin order.
+
+      Only a local path is supported.
     type: string
     default: TEMPLATE.md
 
   markdown_cache:
     description: |
       Markdown file cache
+
+      Used with [`config_output: markdown`](core.md#config_output) in combined mode. A plugin without a markdown form is embedded through `<img>` as its SVG, written to `<markdown_cache>/<plugin>.svg`. The path is relative to the directory of [`filename`](core.md#filename), or to the output directory when `filename` is `-`, and must stay inside it, outside any `.git` directory. With a [`markdown`](core.md#markdown) template, only the sections it has markers for are embedded.
+
+      When [`output_action`](core.md#output_action) commits, the SVGs are committed with the markdown file in one commit; with `output_action: none` they are only written to the workspace. In per-plugin mode the SVGs go to [`output_dir`](core.md#output_dir) instead.
     type: string
     default: .cache
 
   output_action:
     description: |
       Output action
-      - `none`: just create file in `/metrics_renders` directory of action runner
+      - `none`: just write the output file in the workspace, at [`filename`](core.md#filename), or under [`output_dir`](core.md#output_dir) when rendering one file per plugin
       - `commit`: push output to `committer_branch`
       - `pull-request`: push output to a new branch and open a pull request to `committer_branch`
       - `pull-request-merge`: same as `pull-request` and additionally merge pull request
       - `pull-request-squash`: same as `pull-request` and additionally squash and merge pull request
       - `pull-request-rebase`: same as `pull-request` and additionally rebase and merge pull request
-      - `gist`: push output to `committer_gist`
 
       > 💡 When using `pull-request`, you will need to set the last job with a `pull-request-*` action instead, else it won't be merged
-
-      > ⚠️ As GitHub gists API does not support binary files upload, `gist` does not support [`config_output`](/source/plugins/core/README.md#config_output) set to either `png`, `jpeg` or `markdown-pdf`
     type: string
     default: commit
     values:
@@ -141,6 +174,7 @@ inputs:
       - pull-request-merge
       - pull-request-squash
       - pull-request-rebase
+    unsupported_values:
       - gist
 
   output_condition:
@@ -149,7 +183,7 @@ inputs:
       - `always`: always try to push changes
       - `data-changed`: skip changes if no data changed (e.g. like when only metadata changed)
 
-      > ℹ️ This option is only revelant when [`config_output: svg`](/source/plugins/core/README.md#config_output) is set
+      > ℹ️ This option is only relevant when [`config_output: svg`](core.md#config_output) is set
     type: string
     default: always
     values:
@@ -161,7 +195,6 @@ inputs:
       Optimization features
       - `css`: purge and minify CSS styles
       - `xml`: pretty-print XML (useful to reduce diff)
-      - `svg`: optimization with SVGO (experimental, requires [`experimental_features: --optimize-svg`](/source/plugins/core/README.md#experimental_features))
 
       Templates may not always honour all provided options
     type: array
@@ -170,25 +203,24 @@ inputs:
     values:
       - css
       - xml
+    unsupported_values:
       - svg
 
   setup_community_templates:
+    warning: not implemented
     description: |
       Community templates to setup
 
-      See [community templates guide](https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md) for more informations
+      See [community templates guide](https://github.com/lowlighter/metrics/blob/master/source/templates/community/README.md) for more information
     type: array
     format: comma-separated
-    default: ""
+    default: null
     extras:
       - metrics.setup.community.templates
 
   template:
     description: |
       Template
-
-      Community templates must be prefixed by at sign (`@`)
-      See [list of supported templates](https://github.com/lowlighter/metrics/blob/master/README.md#%EF%B8%8F-templates)
     type: string
     default: classic
 
@@ -204,6 +236,7 @@ inputs:
     default: "{}"
 
   extras_css:
+    warning: not implemented
     description: |
       Extra CSS
 
@@ -212,11 +245,12 @@ inputs:
 
       > 💡 *metrics* tends to avoid using `!important` rules, which means that most styling can be overridden by this option when using `!important`
     type: string
-    default: ""
+    default: null
     extras:
       - metrics.run.puppeteer.user.css
 
   extras_js:
+    warning: not implemented
     description: |
       Extra JavaScript
 
@@ -227,7 +261,7 @@ inputs:
       > No access to fetched data or configuration will be offered through this context.
       > It is run after transformations and optimizations, but just before resizing.
     type: string
-    default: ""
+    default: null
     extras:
       - metrics.run.puppeteer.user.js
 
@@ -238,7 +272,7 @@ inputs:
       Can be used to support [GitHub enterprises server](https://github.com/enterprise).
       Leave empty to use default endpoint.
     type: string
-    default: ""
+    default: https://api.github.com
     example: https://api.github.com
     global: yes
 
@@ -251,7 +285,7 @@ inputs:
 
       > ℹ️ GraphQL octokit will automatically append `/graphql` to provided endpoint
     type: string
-    default: ""
+    default: https://api.github.com
     example: https://api.github.com
     global: yes
 
@@ -259,12 +293,29 @@ inputs:
     description: |
       Timezone for dates
 
-      See [list of supported timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)
+      Applies to the footer timestamp, habits hour/weekday charts, activity dates and the sponsorships start date. Unknown names, and `Local`, fall back to UTC.
+
+      When unset, a user's metrics use the UTC offset their GitHub profile shows beside their local time, all year with no daylight-saving changes. It is read from the profile page after every plugin has its data. Organizations, repositories, profiles that show no timezone, and runs whose [`github_api_rest`](core.md#github_api_rest) or [`github_api_graphql`](core.md#github_api_graphql) names a GitHub Enterprise Server use UTC. A failed fetch of the page also uses UTC, which changes the dates and the habits charts, so a run that uses the profile offset logs a warning advising to set `config_timezone`. Set it to `UTC` to turn off this detection and the warning.
+
+      Takes a name from the [list of supported timezones](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), or a fixed offset such as `UTC+05:30`, from `UTC-12:00` to `UTC+14:00`, as the warning suggests for a profile offset that is not a whole hour.
     type: string
-    default: ""
+    default: null
+    global: yes
+
+  config_locale_datetime:
+    description: |
+      Locale for dates and times
+
+      A [BCP 47 language tag](https://en.wikipedia.org/wiki/IETF_language_tag) such as `fr`, `pt-BR` or `zh-TW`, matched to the closest supported locale. Applies to the footer timestamp, habits weekday names and the hour in "Mostly pushes code around", activity dates, stars and repositories dates, the sponsorships start date and stargazers chart labels. Numbers are not affected.
+
+      The default `en-001` is International English (`6 Oct 2024`); use `en-US` for `Oct 6, 2024`. Unsupported tags fall back to the default and are reported in the JSON output's `errors` array.
+    type: string
+    default: en-001
+    example: fr
     global: yes
 
   config_order:
+    warning: not implemented
     description: |
       Plugin order
 
@@ -274,28 +325,30 @@ inputs:
       If some partials are omitted, they will be appended at the end with default ordering
     type: array
     format: comma-separated
-    default: ""
+    default: null
     example: base.header, base.repositories
     global: yes
 
   config_twemoji:
+    warning: not implemented
     description: |
       Use twemojis
 
-      Replace emojis by [twemojis]([twemojis](https://github.com/twitter/twemoji)) to have a consistent render across all platforms
+      Replace emojis by [twemojis](https://github.com/twitter/twemoji) to have a consistent render across all platforms
       May increase filesize.
     type: boolean
     default: no
     global: yes
 
   config_gemoji:
+    warning: not implemented
     description: |
       Use GitHub custom emojis
 
       GitHub supports additional emojis which are not registered in Unicode standard (:octocat:, :shipit:, :trollface:, ...)
       See full list at https://api.github.com/emojis.
 
-      This option has no effect when [`token: NOT_NEEDED``](/source/plugins/core/README.md#token) is set.
+      This option has no effect when [`token: NOT_NEEDED``](core.md#token) is set.
 
       May increase filesize
     type: boolean
@@ -303,6 +356,7 @@ inputs:
     global: yes
 
   config_octicon:
+    warning: not implemented
     description: |
       Use GitHub octicons
 
@@ -323,13 +377,11 @@ inputs:
       Display width (for image output formats)
 
       - `regular`: 480px width
-      - `large`: 960px width (may not be supported by all templates)
-      - `columns`: Full width with auto-sizing (two columns for desktops, and one column for mobile)
-        - known issue: https://github.com/lowlighter/metrics/issues/374
     type: string
     default: regular
     values:
       - regular
+    unsupported_values:
       - large
       - columns
     global: yes
@@ -354,21 +406,18 @@ inputs:
     description: |
       Output padding
 
-      Although *metrics* try to auto-guess resulting height, rendering is still dependent on OS and browser settings.
-      It can result in cropped or oversized outputs.
-
-      This settings let you manually adjust padding with the following format:
+      Adds space around the card, with the following format:
       - 1 value for both width and height
-      - 2 values for width fist and height second, separated by a comma (`,`)
+      - 2 values for width first and height second, separated by a comma (`,`)
 
-      Each value need to respect the following format:
+      Each value must use one of the following formats:
       - `{number}`
       - `{number} + {number}%`
       - `{number}%`
 
-      Percentage are relative to computed dimensions
+      A percentage is relative to the card's computed size
     type: string
-    default: 0, 8 + 11%
+    default: "0"
 
   config_rate_limit_guard:
     description: |
@@ -382,7 +431,7 @@ inputs:
       - `fail`: abort with a clear error naming the pool, remaining, and reset
       - `wait`: block until the pool resets (bounded), then proceed
 
-      This option has no effect when [`token: NOT_NEEDED`](/source/plugins/core/README.md#token) is set.
+      This option has no effect when [`token: NOT_NEEDED`](core.md#token) is set.
     type: string
     default: off
     values:
@@ -399,9 +448,8 @@ inputs:
       - `png`: PNG image (animations not supported)
       - `jpeg`: JPEG image (animations and transparency not supported)
       - `json`: JSON data dump
-      - `markdown`: Markdown rendered file
-      - `markdown-pdf`: PDF from markdown rendered file
-      - `insights`: Metrics Insights self-contained HTML file (not configurable)
+      - `yaml`: the JSON data dump as YAML
+      - `markdown`: Markdown with links, for a README (classic template). Plugins with a markdown form (`activity`, `notable`, `repositories`) render as markdown; the others are embedded as their SVGs, from [`output_dir`](core.md#output_dir) in per-plugin mode and from [`markdown_cache`](core.md#markdown_cache) in combined mode
     type: string
     default: auto
     values:
@@ -410,7 +458,9 @@ inputs:
       - png
       - jpeg
       - json
+      - yaml
       - markdown
+    unsupported_values:
       - markdown-pdf
       - insights
 
@@ -429,6 +479,7 @@ inputs:
     default: 300
     min: 0
     max: 3600
+    zero: none
 
   retries_output_action:
     description: |
@@ -445,8 +496,10 @@ inputs:
     default: 120
     min: 0
     max: 3600
+    zero: none
 
   clean_workflows:
+    warning: not implemented
     description: |
       Clean previous workflows jobs
 
@@ -458,7 +511,7 @@ inputs:
       > Be sure to disable this option when asking for help or submitting bug reports.
     type: array
     format: comma-separated
-    default: ""
+    default: null
     preset: no
     example: ""
     values:
@@ -471,6 +524,7 @@ inputs:
       - all
 
   delay:
+    warning: not implemented
     description: |
       Job delay
 
@@ -479,42 +533,49 @@ inputs:
     default: 0
     min: 0
     max: 3600
+    zero: none
 
   quota_required_rest:
+    warning: not implemented
     description: |
       Minimum GitHub REST API requests quota required to run
 
       Action will cancel itself without any errors if requirements are not met
 
-      This option has no effect when [`token: NOT_NEEDED`](/source/plugins/core/README.md#token) is set
+      This option has no effect when [`token: NOT_NEEDED`](core.md#token) is set
     type: number
     default: 200
     min: 0
     max: 5000
+    zero: none
 
   quota_required_graphql:
+    warning: not implemented
     description: |
       Minimum GitHub GraphQL API requests quota required to run
 
       Action will cancel itself without any errors if requirements are not met
 
-      This option has no effect when [`token: NOT_NEEDED`](/source/plugins/core/README.md#token) is set
+      This option has no effect when [`token: NOT_NEEDED`](core.md#token) is set
     type: number
     default: 200
     min: 0
     max: 5000
+    zero: none
 
   quota_required_search:
+    warning: not implemented
     description: |
       Minimum GitHub Search API requests quota required to run
 
       Action will cancel itself without any errors if requirements are not met
 
-      This option has no effect when [`token: NOT_NEEDED`](/source/plugins/core/README.md#token) is set
+      This option has no effect when [`token: NOT_NEEDED`](core.md#token) is set
     type: number
     default: 0
     min: 0
     max: 30
+    zero: none
 
   notice_releases:
     description: |
@@ -522,26 +583,24 @@ inputs:
     type: boolean
     default: yes
 
-  repositories_skip_private:
+  repositories_private:
     description: |
-      Exclude private repositories from every plugin's view (cross-plugin filter).
+      How plugins treat private repositories: `show`, `hide` (count but do not name) or `exclude` (neither count nor name)
 
-      When `yes`, `dataprovider.Provider` drops `isPrivate == true` repositories
-      during the user / organization paging fetch. Consumer plugins
-      (languages / activity / traffic / notable / repositories / stargazers / …)
-      see only the public subset; aggregate counts in `Computed.Repositories`
-      (Count, Stargazers, Forks, Watchers, Releases, Packages, DiskUsage, Forked,
-      Issues, PullRequests) reflect public repos only.
+      Applies to every private repository the token can see
+      - `show`: count private repositories and list them by name
+      - `hide`: count private repositories in totals (repository count, stargazers, languages, traffic views, …) but leave out every row and JSON field that names one
+      - `exclude`: leave private repositories out of both the totals and the rows
 
-      Plugins that fetch outside the provider repo list also honor the
-      flag locally: activity forces its event visibility to `public`, and
-      notable drops `isPrivate` contributions.
+      `exclude` drops private repositories from the account-wide repository list, so plugins built on it (languages, traffic, repositories, …) see only public ones. Plugins that list repositories or events from their own queries (activity, notable, stars, starlists, pinned and starred repositories) drop private entries under both `hide` and `exclude`.
 
-      Repository-mode (`--template repository --repo owner/name`) is NOT
-      affected — the user explicitly named the target repo, so the filter
-      is bypassed even when it points at a private repo.
-    type: boolean
-    default: 'no'
+      The repository template (`--template repository --repo owner/name`) always renders the repository it names, even when it is private.
+    type: string
+    default: hide
+    values:
+      - show
+      - hide
+      - exclude
 
   repositories_skipped:
     description: |
@@ -549,10 +608,8 @@ inputs:
 
       Added to every plugin input that inherits `repositories_skipped`.
     type: array
-    format:
-      - newline-separated
-      - comma-separated
-    default: ""
+    format: comma-separated
+    default: null
     example: my-repo-1, my-repo-2, owner/repo-3, ...
     global: yes
 
@@ -567,10 +624,22 @@ inputs:
     default: github-actions[bot], dependabot[bot], dependabot-preview[bot], actions-user, action@github.com
     global: yes
 
+  commits_authoring:
+    description: |
+      Identifiers that has been used for authoring commits
+
+      Specify names, surnames, username, email addresses that has been used in the past that can be used to detect commits ownerships in some plugins
+    type: array
+    format: comma-separated
+    default: .user.login
+    example: lowlighter, lowlighter@users.noreply.github.com
+    global: yes
+
   # ====================================================================================
   # 🚧 Options below are mostly used for testing
 
   use_prebuilt_image:
+    warning: not implemented
     description: |
       Use pre-built docker image from [GitHub container registry](https://github.com/lowlighter/metrics/pkgs/container/metrics)
 
@@ -579,6 +648,45 @@ inputs:
     type: boolean
     default: yes
     testing: yes
+    preset: no
+
+  plugins_wasm:
+    description: |
+      WASM plugins
+
+      Paths of WebAssembly plugin modules, relative to the working directory (the workspace in an Action run).
+      An entry may end in `#sha256=<digest>` to refuse a module file with any other SHA-256 digest; `metrics-cli --wasm-info <path>` prints it.
+      A module's file name without `.wasm` is its slug, which must be lowercase letters only; `plugin_<slug>: yes` enables it, and its other inputs are `plugin_<slug>_*`.
+      Modules run after the built-in plugins in a sandbox with no file access and no network access unless [`plugins_wasm_network`](core.md#plugins_wasm_network) allows it, and get no private repository data unless [`plugins_wasm_private`](core.md#plugins_wasm_private) allows it.
+      Only the workflow can set this input: the file the [`config`](core.md#config) input names cannot.
+      Experimental: the interface may change, break or be removed in any release without notice. See [WASM plugins](../wasm-plugins.md) for the interface a module implements.
+    type: array
+    format: comma-separated
+    default: null
+    preset: no
+
+  plugins_wasm_network:
+    description: |
+      WASM plugins network access
+
+      Lets each enabled module send HTTPS GET requests to the hosts its manifest declares, which the run's log lists; it reaches no other host. A run on mocked data refuses every request even when this is enabled.
+      When disabled, a module that declares hosts still runs, with every request refused and a warning logged.
+      A module that declares hosts receives only its own `plugin_<slug>*` inputs and an envelope without private repository names, whatever [`plugins_wasm_private`](core.md#plugins_wasm_private) says.
+      Only the workflow can set this input: the file the [`config`](core.md#config) input names cannot.
+    type: boolean
+    default: no
+    preset: no
+
+  plugins_wasm_private:
+    description: |
+      WASM plugins private repository access
+
+      Gives modules that declare no hosts the full envelope: private repositories, non-public events, built-in plugin results and errors, and the inputs the built-in plugins declare, except tokens and `plugins_wasm`.
+      When disabled, every module gets the envelope without private repository names, non-public events, built-in plugin results or errors, and only its own `plugin_<slug>*` inputs.
+      A module that declares hosts never gets private repository data, as it could send it to them.
+      Only the workflow can set this input: the file the [`config`](core.md#config) input names cannot.
+    type: boolean
+    default: no
     preset: no
 
   plugins_errors_fatal:
@@ -592,16 +700,18 @@ inputs:
     preset: no
 
   debug:
+    warning: not implemented
     description: |
       Debug mode
 
-      This setting is automatically enable if a job fail (useful with [`plugins_errors_fatal: yes`](/source/plugins/core/README.md#plugins_errors_fatal))
+      This setting is automatically enable if a job fail (useful with [`plugins_errors_fatal: yes`](core.md#plugins_errors_fatal))
     type: boolean
     default: no
     testing: yes
     preset: no
 
   verify:
+    warning: not implemented
     description: |
       SVG validity check
     type: boolean
@@ -612,26 +722,13 @@ inputs:
       - metrics.npm.optional.libxml2
 
   debug_flags:
+    warning: not implemented
     description: |
       Debug flags
-      - `--cakeday`: simulate registration anniversary
-      - `--halloween`: enable halloween colors *(only first color scheme will be applied if multiple are specified)*
-      - `--winter`: enable winter colors *(only first color scheme will be applied if multiple are specified)*
-      - `--error`: force render error
-      - `--puppeteer-debug`: enable puppeteer debug mode\*
-      - `--puppeteer-disable-headless`: disable puppeteer headless mode *(requires a graphical environment)*\*
-      - `--puppeteer-wait-load`: override puppeteer wait events\*
-      - `--puppeteer-wait-domcontentloaded`: override puppeteer wait events\*
-      - `--puppeteer-wait-networkidle0`: override puppeteer wait events\*
-      - `--puppeteer-wait-networkidle2`: override puppeteer wait events\*
-
-      > *\* 🌐 Web instances needs to have [`debug`](/source/plugins/core/README.md#debug) set in `settings.json` for these flags to be supported.*
-
-      > ⚠️ No backward compatibility is guaranteed for these features, they are only meant for debugging purposes.
     type: array
     format: space-separated
-    default: ""
-    values:
+    default: null
+    unsupported_values:
       - --cakeday
       - --halloween
       - --winter
@@ -646,6 +743,7 @@ inputs:
     preset: no
 
   debug_print:
+    warning: not implemented
     description: |
       Print output in console
     type: boolean
@@ -657,20 +755,21 @@ inputs:
     description: |
       Dry-run
 
-      > ⚠️ Unlike [`output_action: none`](/source/plugins/core/README.md#output_action), output file won't be available in `/metrics_renders` directory
+      > ⚠️ Unlike [`output_action: none`](core.md#output_action), no output file is written to the workspace
     type: boolean
     default: no
     testing: yes
     preset: no
 
   experimental_features:
+    warning: not implemented
     description: |
       Experimental features
 
       > ⚠️ No backward compatibility is guaranteed for these features
     type: array
     format: space-separated
-    default: ""
+    default: null
     values:
       - --optimize-svg
     testing: yes

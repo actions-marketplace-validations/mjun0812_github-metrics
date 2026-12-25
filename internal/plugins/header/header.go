@@ -59,9 +59,6 @@ func (r *Result) IsSkipped() bool { return r == nil }
 // so we must NOT call SetPlugin from inside Run — a nil return would
 // overwrite the error-state Result and silently drop the failure.
 func (*headerPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Provider == nil {
-		return &Result{}, nil
-	}
 	// Auto-enable (#640): only fetch when the user enabled the header
 	// plugin directly OR opted into the chrome_header section. The
 	// legacy `plugin_base=yes` master switch is honoured as v2 compat
@@ -79,6 +76,12 @@ func (*headerPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, e
 		return res, nil //nolint:nilerr // plugin-local failure: recordError threads it onto Data.Errors; returning nil lets the partial degrade without aborting the render.
 	}
 	res.Profile = profile
+
+	// Organizations have no contribution calendar and the calendar
+	// query is user-scoped, so the organization header renders without it.
+	if plugins.IsOrganization(ctx, pc.Provider, pc.Logger) {
+		return res, nil
+	}
 
 	cal, err := pc.Provider.CommitCalendar(ctx)
 	if err != nil {
@@ -113,7 +116,7 @@ func profileWithContributedTo(ctx context.Context, p plugins.Provider) (*plugins
 // would live only on Result.Error (json:"-"), invisible to logs, the
 // error list, and the exit code.
 func recordError(pc *plugins.PluginContext, err error) {
-	if pc == nil || pc.Data == nil || err == nil {
+	if err == nil {
 		return
 	}
 	pc.Data.AppendError(fmt.Errorf("%s: %w", Name, err))

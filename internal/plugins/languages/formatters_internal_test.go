@@ -3,7 +3,9 @@ package languages
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/templates"
 )
@@ -29,25 +31,6 @@ func TestFormatBytes(t *testing.T) {
 	}
 }
 
-func TestFormatPercent(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		in   float64
-		want string
-	}{
-		{0.123, "12.3%"},
-		{0.0001, "0.0%"}, // rounding
-	}
-	for _, tc := range cases {
-		t.Run(tc.want, func(t *testing.T) {
-			t.Parallel()
-			if got := formatPercent(tc.in); got != tc.want {
-				t.Errorf("formatPercent(%v) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestHasRecentSection(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +39,7 @@ func TestHasRecentSection(t *testing.T) {
 		if populate != nil {
 			populate(d)
 		}
-		return &templates.PartialContext{Data: d}
+		return &templates.PartialContext{Data: d, Provider: dataprovidertest.FromData(d), Now: time.Now}
 	}
 
 	cases := []struct {
@@ -64,8 +47,6 @@ func TestHasRecentSection(t *testing.T) {
 		pc   *templates.PartialContext
 		want bool
 	}{
-		{"nil pc", nil, false},
-		{"nil Data", &templates.PartialContext{}, false},
 		{"no plugin payload", mk(nil), false},
 		{
 			"recent skipped",
@@ -117,14 +98,15 @@ func TestWriteDetailsRows(t *testing.T) {
 	t.Parallel()
 
 	bars := []plugins.LanguageStat{
-		{Name: "Go", Color: "#00ADD8", Size: 4000, Value: 0.8},
-		{Name: "Python", Color: "#3572A5", Size: 1000, Value: 0.2},
+		{Name: "Go", Color: "#00ADD8", Size: 4015, Value: 0.803},
+		{Name: "Python", Color: "#3572A5", Size: 985, Value: 0.197},
 	}
 
 	t.Run("two columns when details has <= 2 entries", func(t *testing.T) {
 		t.Parallel()
 		var b strings.Builder
-		pc := &templates.PartialContext{Data: plugins.NewData()}
+		data := plugins.NewData()
+		pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 		writeDetailsRows(&b, bars, []string{"bytes-size", "percentage"}, pc, 0)
 		out := b.String()
 		// #409 Phase B7: two-column layout places the second language
@@ -139,7 +121,7 @@ func TestWriteDetailsRows(t *testing.T) {
 		if !strings.Contains(out, "3.9 kB") {
 			t.Errorf("expected bytes-size column to be rendered: %s", out)
 		}
-		if !strings.Contains(out, "80.0%") {
+		if !strings.Contains(out, "80.3%") {
 			t.Errorf("expected percentage column to be rendered: %s", out)
 		}
 		if strings.Contains(out, "lines") {
@@ -150,7 +132,8 @@ func TestWriteDetailsRows(t *testing.T) {
 	t.Run("single column when details has > 2 entries", func(t *testing.T) {
 		t.Parallel()
 		var b strings.Builder
-		pc := &templates.PartialContext{Data: plugins.NewData()}
+		data := plugins.NewData()
+		pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 		writeDetailsRows(&b, bars, []string{"lines", "bytes-size", "percentage"}, pc, 0)
 		out := b.String()
 		// Single-column layout keeps every language in column 0, so no
@@ -163,7 +146,8 @@ func TestWriteDetailsRows(t *testing.T) {
 	t.Run("indepth supplies the lines column", func(t *testing.T) {
 		t.Parallel()
 		var b strings.Builder
-		pc := &templates.PartialContext{Data: plugins.NewData()}
+		data := plugins.NewData()
+		pc := &templates.PartialContext{Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 		// The size column always comes from bars (Partial feeds it the
 		// indepth ranking); only the lines column reads the indepth result.
 		pc.Data.SetPlugin(IndepthName, &IndepthResult{

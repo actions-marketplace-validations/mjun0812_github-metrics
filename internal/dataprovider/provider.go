@@ -4,10 +4,10 @@
 // fields with on-demand accessors plugins call when they actually need
 // the data.
 //
-// Every method is safe for concurrent use: in-flight calls collapse via
-// golang.org/x/sync/singleflight, and both first-success and first-error
-// outcomes are cached forever so subsequent calls return without
-// touching the network. The lifetime of a Provider matches a single
+// Every method but SetLogin is safe for concurrent use: in-flight calls
+// collapse via golang.org/x/sync/singleflight, and both first-success
+// and first-error outcomes are cached forever so subsequent calls return
+// without touching the network. The lifetime of a Provider matches a single
 // engine.Compute request; tests construct their own via New or supply
 // the plugins.Provider interface directly.
 package dataprovider
@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/singleflight"
@@ -33,6 +34,8 @@ const (
 	keyRepositories = "repositories"
 	keyCommits      = "commits"
 	keyRepo         = "repo"
+	// keyChanges prefixes the REST path of a commit or a comparison.
+	keyChanges = "changes:"
 )
 
 // Provider concretely implements the plugins.Provider interface. It is
@@ -40,6 +43,8 @@ const (
 // every plugin goroutine.
 type Provider struct {
 	login string
+	// loginSet records that SetLogin replaced login.
+	loginSet bool
 	// repo is the single repository name for the M7 repository template
 	// (Account == AccountRepository). Empty for the classic user /
 	// organization templates. When set, Repositories / RepositorySummary
@@ -50,14 +55,36 @@ type Provider struct {
 	rest   *githubapi.REST
 	logger *slog.Logger
 
-	// skipPrivate, when true, instructs the repository paging fetch
-	// (fetchOneRepoPage) to drop nodes with isPrivate == true before
-	// they reach the accumulator. Repo-mode (synthesizeRepoResult)
-	// bypasses the filter — the user explicitly named the repo.
+	// skipPrivate (repositories_private: exclude), when true, instructs
+	// the repository paging fetch (fetchOneRepoPage) to drop nodes with
+	// isPrivate == true before they reach the accumulator. Repo-mode
+	// (synthesizeRepoResult) bypasses the filter — the user explicitly
+	// named the repo.
 	skipPrivate bool
+	// includeForks keeps forks in Repositories and RepositorySummary.
+	includeForks bool
+	// hidePrivate removes the names of private repositories; see
+	// Options.HidePrivate.
+	hidePrivate bool
+	skippedBy   func(nameWithOwner string) []string
+	// hiddenClones maps each hidden repository the repository list
+	// returned to where CloneHidden clones it from. It is keyed by the
+	// pointer Repository.Hidden carries, so no two hidden repositories
+	// share an entry, whatever their IDs.
+	hiddenClones sync.Map // *plugins.HiddenRepository -> hiddenClone
 
 	group singleflight.Group
 	cache sync.Map // string -> *result
+
+	events eventsFeed
+
+	// fixups are the deferred fixups Defer queued for RunDeferred.
+	fixupsMu sync.Mutex
+	fixups   []plugins.Fixup
+	// runMu lets one RunDeferred run at a time.
+	runMu sync.Mutex
+	// refineOnce queues the fixups of RefineRepositorySummary once.
+	refineOnce sync.Once
 }
 
 // Options carries optional Provider configuration. Use the zero value
@@ -67,6 +94,18 @@ type Options struct {
 	// account-wide paging fetch so every consumer plugin sees only the
 	// public subset. Has no effect in repository-template mode.
 	SkipPrivate bool
+	// IncludeForks keeps forks in the account-wide repository list and
+	// totals (repositories_forks); AllRepositories has them either way.
+	IncludeForks bool
+	// HidePrivate (repositories_private: hide or exclude) removes the
+	// name, owner, description and URL of every private repository in
+	// the account-wide list and the events feed, which then carry a
+	// plugins.HiddenRepository. The repository the repository template
+	// names keeps its name.
+	HidePrivate bool
+	// SkippedBy returns the inputs inheriting repositories_skipped that
+	// name a repository, for HiddenRepository.SkippedBy. nil skips none.
+	SkippedBy func(nameWithOwner string) []string
 }
 
 // result is the cached value behind a cache key. Both Value and Err are
@@ -88,19 +127,80 @@ func New(login, repo string, gql *githubapi.GraphQL, rest *githubapi.REST, logge
 		logger = slog.Default()
 	}
 	return &Provider{
-		login:       login,
-		repo:        repo,
-		gql:         gql,
-		rest:        rest,
-		logger:      logger,
-		skipPrivate: opts.SkipPrivate,
+		login:        login,
+		repo:         repo,
+		gql:          gql,
+		rest:         rest,
+		logger:       logger,
+		skipPrivate:  opts.SkipPrivate,
+		includeForks: opts.IncludeForks,
+		hidePrivate:  opts.HidePrivate,
+		skippedBy:    opts.SkippedBy,
 	}
+}
+
+// hidden returns what plugins get of the private repository
+// nameWithOwner, whose GitHub ID is id.
+func (p *Provider) hidden(nameWithOwner, id string) *plugins.HiddenRepository {
+	hidden := &plugins.HiddenRepository{ID: id}
+	if p.skippedBy != nil {
+		hidden.SkippedBy = p.skippedBy(nameWithOwner)
+	}
+	return hidden
+}
+
+// hideRepository removes the node ID, name, description and URL of repo, a
+// private repository of the account-wide list whose GitHub ID
+// (fullDatabaseId) is id, while HidePrivate is set, keeping its clone
+// URL for CloneHidden.
+func (p *Provider) hideRepository(repo plugins.Repository, id *string) plugins.Repository {
+	if !p.hidePrivate || !repo.IsPrivate() {
+		return repo
+	}
+	repo.Hidden = p.hidden(repo.NameWithOwner, derefString(id))
+	p.hiddenClones.Store(repo.Hidden, hiddenClone{name: repo.NameWithOwner, url: repo.CloneURL()})
+	repo.NodeID, repo.NameWithOwner, repo.Description, repo.URL = "", "", "", ""
+	return repo
+}
+
+// hiddenClone is where CloneHidden clones a hidden repository from.
+type hiddenClone struct {
+	name string
+	url  string
+}
+
+// CloneHidden implements plugins.Provider.
+func (p *Provider) CloneHidden(ctx context.Context, hidden *plugins.HiddenRepository, dst string, clone plugins.CloneFunc) (string, error) {
+	v, ok := p.hiddenClones.Load(hidden)
+	if !ok {
+		return "", errors.New("dataprovider: not a repository of the account")
+	}
+	src := v.(hiddenClone)
+	dir, err := clone(ctx, dst, src.url)
+	if err != nil {
+		return "", errors.New(strings.ReplaceAll(err.Error(), src.name, plugins.PrivateRepoLabel))
+	}
+	return dir, nil
 }
 
 // ErrWrongAccountKind is returned by Provider.User / Provider.Organization
 // when the resolved profile is for the other kind. Callers can use
 // errors.Is for branch-specific fallback.
 var ErrWrongAccountKind = errors.New("dataprovider: profile is the wrong account kind")
+
+// Login returns the login the provider fetches the data of.
+func (p *Provider) Login() string { return p.login }
+
+// SetLogin replaces the login given to New with the login GitHub
+// stores for it. It fails when called again. It is not safe for
+// concurrent use: the engine calls it before any plugin runs.
+func (p *Provider) SetLogin(login string) error {
+	if p.loginSet {
+		return fmt.Errorf("dataprovider: SetLogin(%q) after the login was already replaced with %q", login, p.login)
+	}
+	p.login, p.loginSet = login, true
+	return nil
+}
 
 // Profile resolves the user-or-organization profile. The discriminated
 // union returned by Profile is the canonical entry point: callers that
@@ -198,6 +298,41 @@ func (p *Provider) ContributedTo(ctx context.Context) (int, error) {
 	return v.(contributedTo).n, nil
 }
 
+// ContributedRepositories implements plugins.Provider. As in
+// Repositories, repositories_private exclude leaves private ones out and
+// hide removes their names.
+func (p *Provider) ContributedRepositories(ctx context.Context, limit int) ([]plugins.Repository, error) {
+	resp, err := p.gql.UserContributedRepositories(ctx, p.login, limit)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || resp.User == nil || resp.User.RepositoriesContributedTo == nil {
+		return nil, nil
+	}
+	nodes := resp.User.RepositoriesContributedTo.Nodes
+	repos := make([]plugins.Repository, 0, len(nodes))
+	for _, node := range nodes {
+		if node == nil || (p.skipPrivate && node.IsPrivate) {
+			continue
+		}
+		repo := plugins.Repository{NameWithOwner: node.NameWithOwner, URL: node.Url, Visibility: "public"}
+		if node.IsPrivate {
+			repo.Visibility = "private"
+		}
+		if node.Languages != nil {
+			for _, edge := range node.Languages.Edges {
+				if edge != nil && edge.Node != nil {
+					repo.Languages = append(repo.Languages, plugins.LanguageStat{
+						Name: edge.Node.Name, Color: derefString(edge.Node.Color), Size: edge.Size,
+					})
+				}
+			}
+		}
+		repos = append(repos, p.hideRepository(repo, node.FullDatabaseId))
+	}
+	return repos, nil
+}
+
 // CachedContributedTo returns the ContributedTo total when a call
 // already fetched it, without fetching.
 func (p *Provider) CachedContributedTo() (int, bool) {
@@ -240,6 +375,16 @@ func (p *Provider) Repositories(ctx context.Context) ([]plugins.Repository, erro
 	return res.repos, nil
 }
 
+// AllRepositories returns Repositories with the forks that
+// repositories_forks leaves out, for plugins with their own fork input.
+func (p *Provider) AllRepositories(ctx context.Context) ([]plugins.Repository, error) {
+	res, err := p.repoResult(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return res.all, nil
+}
+
 // RepositorySummary returns the aggregated repository totals (count,
 // stargazers, forks, watchers, releases, packages, disk usage,
 // deployments, and the top-N license preference) computed across the
@@ -253,6 +398,19 @@ func (p *Provider) RepositorySummary(ctx context.Context) (*plugins.ComputedRepo
 		return nil, err
 	}
 	return res.summary, nil
+}
+
+// RefineRepositorySummary implements plugins.Provider: it queues, once,
+// the deferred fixups that leave the user's own watches and stars out of
+// the summary's totals, then those that list its distinct watchers and
+// stargazers. A failed repository fetch queues none, as does
+// repository-template mode.
+func (p *Provider) RefineRepositorySummary(ctx context.Context) {
+	res, err := p.repoResult(ctx)
+	if err != nil || res.refine == nil {
+		return
+	}
+	p.refineOnce.Do(res.refine)
 }
 
 // repoResult memoizes the combined repository list + summary under a

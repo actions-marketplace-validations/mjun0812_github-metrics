@@ -6,13 +6,17 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/notable"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
@@ -39,7 +43,7 @@ func repoRoot(t *testing.T) string {
 func runWith(t *testing.T, inputs map[string]any) *notable.Result {
 	t.Helper()
 	data := plugins.NewData()
-	pc := &plugins.PluginContext{Data: data, Inputs: inputs}
+	pc := &plugins.PluginContext{Data: data, Inputs: inputs, Now: time.Now}
 	out, err := notable.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -63,19 +67,13 @@ func runWithGraphQL(t *testing.T, inputs map[string]any, body string) (*notable.
 	return out.(*notable.Result), gql
 }
 
-// TestRun_SkippedWithoutGraphQL verifies that without a GraphQL client Run
-// returns a Skipped result with an empty list and a reason naming GraphQL.
-func TestRun_SkippedWithoutGraphQL(t *testing.T) {
+// TestRun_SkippedWhenDisabled verifies that with plugin_notable off Run
+// skips with the shared disabled reason.
+func TestRun_SkippedWhenDisabled(t *testing.T) {
 	t.Parallel()
 	r := runWith(t, nil)
-	if !r.Skipped {
-		t.Errorf("notable should be Skipped without a GraphQL client")
-	}
-	if len(r.List) != 0 {
-		t.Errorf("List should be empty; got %+v", r.List)
-	}
-	if !strings.Contains(r.SkippedReason, "GraphQL") {
-		t.Errorf("SkippedReason should mention GraphQL; got %q", r.SkippedReason)
+	if !r.Skipped || r.SkippedReason != plugins.SkipReasonDisabled {
+		t.Errorf("Skipped = %v, SkippedReason = %q; want true, %q", r.Skipped, r.SkippedReason, plugins.SkipReasonDisabled)
 	}
 }
 
@@ -221,37 +219,37 @@ func TestRun_SkippedAcceptsJSONArray(t *testing.T) {
 	}
 }
 
-// TestRun_SkipPrivateDropsPrivateContributions asserts the cross-plugin
-// repositories_skip_private input (#656) drops isPrivate nodes from the
-// contributions list.
-func TestRun_SkipPrivateDropsPrivateContributions(t *testing.T) {
+// TestRun_PrivateContributions asserts a contribution to a private
+// repository is listed only when repositories_private is show.
+func TestRun_PrivateContributions(t *testing.T) {
 	t.Parallel()
-	r, _ := runWithGraphQL(t, map[string]any{
-		"user":                        "octocat",
-		"plugin_notable":              true,
-		"plugin_notable_repositories": true,
-		"repositories_skip_private":   "yes",
-	}, notableGraphQLMixedVisibilityBody)
-	if len(r.List) != 1 {
-		t.Fatalf("List len = %d, want 1 (public only): %+v", len(r.List), r.List)
-	}
-	if r.List[0].Name != "huggingface/accelerate" {
-		t.Errorf("Name = %q, want huggingface/accelerate", r.List[0].Name)
-	}
-}
-
-// TestRun_SkipPrivateDefaultOffKeepsPrivateContributions pins the
-// default: without the flag, private contributions the token can see
-// stay in the list.
-func TestRun_SkipPrivateDefaultOffKeepsPrivateContributions(t *testing.T) {
-	t.Parallel()
-	r, _ := runWithGraphQL(t, map[string]any{
-		"user":                        "octocat",
-		"plugin_notable":              true,
-		"plugin_notable_repositories": true,
-	}, notableGraphQLMixedVisibilityBody)
-	if len(r.List) != 2 {
-		t.Fatalf("List len = %d, want 2 (public + private): %+v", len(r.List), r.List)
+	for _, tc := range []struct {
+		mode string
+		want []string
+	}{
+		{"", []string{"huggingface/accelerate"}},
+		{"exclude", []string{"huggingface/accelerate"}},
+		{"show", []string{"huggingface/accelerate", "acme/secret-tool"}},
+	} {
+		t.Run("mode="+tc.mode, func(t *testing.T) {
+			t.Parallel()
+			inputs := map[string]any{
+				"user":                        "octocat",
+				"plugin_notable":              true,
+				"plugin_notable_repositories": true,
+			}
+			if tc.mode != "" {
+				inputs["repositories_private"] = tc.mode
+			}
+			r, _ := runWithGraphQL(t, inputs, notableGraphQLMixedVisibilityBody)
+			got := make([]string, 0, len(r.List))
+			for _, contrib := range r.List {
+				got = append(got, contrib.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("List = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -462,26 +460,12 @@ func TestPartial_BasicGolden(t *testing.T) {
 			{Name: "azooKey", AvatarURL: "https://avatars.githubusercontent.com/u/4?v=4", Organization: true, Login: "azooKey", Repo: "azooKey/azooKey-Desktop", Title: "azooKey/azooKey-Desktop", Type: "owner", StargazerCount: 600},
 		},
 	})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 	got, _, err := notable.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "notable.svg")
-	if *updateGolden {
-		_ = os.MkdirAll(filepath.Dir(gp), 0o755)
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile: %v (run with -update)", err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/notable.svg")
 }
 
 func TestPartial_BasicTruncatesLongHandle(t *testing.T) {
@@ -501,7 +485,7 @@ func TestPartial_BasicTruncatesLongHandle(t *testing.T) {
 			StargazerCount: 4,
 		}},
 	})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 	got, _, err := notable.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
@@ -536,26 +520,12 @@ func TestPartial_IndepthGolden(t *testing.T) {
 			Percentage:     1,
 		}},
 	})
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 	got, _, err := notable.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "notable_indepth.svg")
-	if *updateGolden {
-		_ = os.MkdirAll(filepath.Dir(gp), 0o755)
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", werr)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile: %v (run with -update)", err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/notable_indepth.svg")
 }
 
 // notableGraphQLContributionsBody mixes two organization-owned repos
@@ -629,8 +599,8 @@ const notableGraphQLContributionsBody = `{
 }`
 
 // notableGraphQLMixedVisibilityBody mixes one public and one private
-// organization-owned repository so the repositories_skip_private filter
-// can be exercised.
+// organization-owned repository so the repositories_private filter can
+// be exercised.
 const notableGraphQLMixedVisibilityBody = `{
   "data": {
     "user": {
@@ -722,3 +692,12 @@ const notableGraphQLIndepthBody = `{
     }
   }
 }`
+
+func TestContributionTypes_Default(t *testing.T) {
+	t.Parallel()
+	got := notable.ContributionTypes(map[string]any{})
+	want := []githubapi.RepositoryContributionType{githubapi.RepositoryContributionTypeCommit}
+	if !slices.Equal(got, want) {
+		t.Errorf("ContributionTypes = %v; want %v", got, want)
+	}
+}

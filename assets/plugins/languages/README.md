@@ -1,6 +1,6 @@
 <!--header-->
 <table>
-  <tr><td colspan="2"><a href="/README.md#-plugins">← Back to plugins index</a></td></tr>
+  <tr><td colspan="2"><a href="/README.md#plugins">← Back to plugins index</a></td></tr>
   <tr><th colspan="2"><h3>🈷️ Languages activity</h3></th></tr>
   <tr><td colspan="2" align="center"><p>This plugin can display which languages you use across all repositories you contributed to.</p>
 </td></tr>
@@ -9,7 +9,7 @@ All product and company names are trademarks™ or registered® trademarks of th
 </td></tr>
   <tr>
     <th rowspan="3">Supported features<br><sub><a href="metadata.yml">→ Full specification</a></sub></th>
-    <td><a href="/source/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/source/templates/repository/README.md"><code>📘 Repository template</code></a> <a href="/source/templates/terminal/README.md"><code>📙 Terminal template</code></a></td>
+    <td><a href="/assets/templates/classic/README.md"><code>📗 Classic template</code></a> <a href="/assets/templates/repository/README.md"><code>📘 Repository template</code></a> <a href="https://github.com/lowlighter/metrics/blob/master/source/templates/terminal/README.md"><code>📙 Terminal template</code></a></td>
   </tr>
   <tr>
     <td><code>👤 Users</code> <code>👥 Organizations</code> <code>📓 Repositories</code></td>
@@ -64,7 +64,7 @@ All product and company names are trademarks™ or registered® trademarks of th
   <tr>
     <td nowrap="nowrap">⏩ Inherits <code>repositories_skipped</code><br>
 <b>type:</b> <code>array</code>
-<i>(newline-separated)</i>
+<i>(comma-separated)</i>
 <br></td>
   </tr>
   <tr>
@@ -94,7 +94,7 @@ All product and company names are trademarks™ or registered® trademarks of th
   <tr>
     <td nowrap="nowrap"><h4><code>plugin_languages_other</code></h4></td>
     <td rowspan="2"><p>Group unknown, ignored and over-limit languages into &quot;Other&quot; category</p>
-<p>If this option is enabled, &quot;Other&quot; category will not be subject to <a href="/source/plugins/languages/README.md#plugin_languages_threshold"><code>plugin_languages_threshold</code></a>.
+<p>If this option is enabled, &quot;Other&quot; category will not be subject to <a href="/docs/plugins/languages.md#plugin_languages_threshold"><code>plugin_languages_threshold</code></a>.
 It will be automatically hidden if empty.</p>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -120,13 +120,14 @@ It will be automatically hidden if empty.</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
-    <td nowrap="nowrap"><b>type:</b> <code>string</code>
+    <td nowrap="nowrap"><b>type:</b> <code>array</code>
+<i>(comma-separated)</i>
 <br></td>
   </tr>
   <tr>
     <td nowrap="nowrap"><h4><code>plugin_languages_sections</code></h4></td>
     <td rowspan="2"><p>Displayed sections</p>
-<p>Note that <code>recently-used</code> is only available when <a href="/source/plugins/languages/README.md#plugin_languages_indepth"><code>plugin_languages_indepth</code></a> is enabled</p>
+<p>Note that <code>recently-used</code> is only available when <a href="/docs/plugins/languages.md#plugin_languages_indepth"><code>plugin_languages_indepth</code></a> is enabled</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -139,7 +140,7 @@ It will be automatically hidden if empty.</p>
   <tr>
     <td nowrap="nowrap"><h4><code>plugin_languages_details</code></h4></td>
     <td rowspan="2"><p>Additional details</p>
-<p>Note that <code>lines</code> is only available when <a href="/source/plugins/languages/README.md#plugin_languages_indepth"><code>plugin_languages_indepth</code></a> is enabled</p>
+<p>Note that <code>lines</code> is only available when <a href="/docs/plugins/languages.md#plugin_languages_indepth"><code>plugin_languages_indepth</code></a> is enabled</p>
 <img width="900" height="1" alt=""></td>
   </tr>
   <tr>
@@ -183,7 +184,7 @@ It will be automatically hidden if empty.</p>
 <p>It is possible to specify repositories that are not hosted on <a href="https://github.com">github.com</a> by passing a full url instead.
 In this case the repository must be accessible directly.</p>
 <blockquote>
-<p>ℹ️ This option bypass <a href="/source/plugins/languages/README.md#plugin_languages_skipped"><code>plugin_languages_skipped</code></a></p>
+<p>ℹ️ This option bypass <a href="/docs/plugins/languages.md#plugin_languages_skipped"><code>plugin_languages_skipped</code></a></p>
 </blockquote>
 <img width="900" height="1" alt=""></td>
   </tr>
@@ -282,9 +283,10 @@ Under the hood, it will clone your repositories, run [linguist-js](https://githu
 
 Since git lets you use any email and username for commits, *metrics* may not be able to detect a commit ownership if it isn't the same as your GitHub personal data. By default, it will use your GitHub username, but you can configure additional matching usernames and email addresses using `commits_authoring` option.
 
-*Example: configuring `indepth` mode*
+*Example:* configuring `indepth` mode
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_indepth: yes
@@ -297,7 +299,7 @@ Since git lets you use any email and username for commits, *metrics* may not be 
 
 > ⚠️ Since this mode iterates over **each matching commit of each repository**, it is not suited for large code base, especially those with a large amount of commits and the ones containing binaries. While `plugin_languages_analysis_timeout` and `plugin_languages_analysis_timeout_repositories` can be used to increase the default timeout for analysis, please be responsible and keep this feature disabled if it cannot work on your account to save GitHub resources and our planet 🌏
 
-> ⚠️ Although *metrics* does not send any code to external sources, repositories are temporarily cloned on the GitHub Action runner. It is advised to keep this option disabled when working with sensitive data or company code. Use at your own risk, *metrics* and its authors **cannot** be held responsible for any resulting code leaks. Source code is available for auditing at [analyzers.mjs](/source/plugins/languages/analyzers.mjs).
+> ⚠️ Although *metrics* does not send any code to external sources, repositories are temporarily cloned on the GitHub Action runner. It is advised to keep this option disabled when working with sensitive data or company code. Use at your own risk, *metrics* and its authors **cannot** be held responsible for any resulting code leaks. Source code is available for auditing at [analyzers.mjs](https://github.com/lowlighter/metrics/blob/master/source/plugins/languages/analyzers.mjs).
 
 > 🌐 Web instances must enable this feature in `settings.json`
 
@@ -306,39 +308,39 @@ Below is a summary of the process used to compute indepth statistics:
 ## Most used mode
 
 1. Fetch GPG keys linked to your GitHub account
-  - automatically add attached emails to `commits_authoring`
-  - *web-flow* (GitHub's public key for changes made through web-ui) is also fetched
+   - automatically add attached emails to `commits_authoring`
+   - *web-flow* (GitHub's public key for changes made through web-ui) is also fetched
 2. Import GPG keys so they can be used to verify commits later
 3. Iterate through repositories
-  - early break if `plugin_languages_analysis_timeout` is reached
-  - skip repository if it matches `plugin_languages_skipped`
-  - include repositories from `plugin_languages_indepth_custom`
-    - a specific branch and commit range can be used
-    - a source other than github.com can be used
+   - early break if `plugin_languages_analysis_timeout` is reached
+   - skip repository if it matches `plugin_languages_skipped`
+   - include repositories from `plugin_languages_indepth_custom`
+     - a specific branch and commit range can be used
+     - a source other than github.com can be used
 4. Clone repository
-  - target branch is checkout
+   - target branch is checkout
 5. List of authored commits is computed
-  - using `git log --author` and `commits_authoring` to search in commit headers
-  - using `git log --grep` and `commits_authoring` to search in commit body
-  - ensure these are within the range specified by `plugin_languages_indepth_custom` (if applicable)
+   - using `git log --author` and `commits_authoring` to search in commit headers
+   - using `git log --grep` and `commits_authoring` to search in commit body
+   - ensure these are within the range specified by `plugin_languages_indepth_custom` (if applicable)
 6. Process authored commits
-  - early break if `plugin_languages_analysis_timeout_repositories` is reached
-  - using `git verify-commit` to check authenticity against imported GPG keys
-  - using `git log --patch` to extract added/deleted lines/bytes from each file
-  - using [GitHub linguist](https://github.com/github/linguist) ([linguist-js](https://github.com/Nixinova/LinguistJS)) to detect language for each file
-    - respect `plugin_languages_categories` option
-    - if a file has since been deleted or moved, checkout on the last commit file was present and run linguist again
+   - early break if `plugin_languages_analysis_timeout_repositories` is reached
+   - using `git verify-commit` to check authenticity against imported GPG keys
+   - using `git log --patch` to extract added/deleted lines/bytes from each file
+   - using [GitHub linguist](https://github.com/github/linguist) ([linguist-js](https://github.com/Nixinova/LinguistJS)) to detect language for each file
+     - respect `plugin_languages_categories` option
+     - if a file has since been deleted or moved, checkout on the last commit file was present and run linguist again
 7. Aggregate results
 
 ## Recently used mode
 
 1. Fetch push events linked to your account (or target repository)
-  - matching `plugin_languages_recent_load` and `plugin_languages_recent_days` options
-  - matching committer emails from `commits_authoring`
+   - matching `plugin_languages_recent_load` and `plugin_languages_recent_days` options
+   - matching committer emails from `commits_authoring`
 2. Process authored commits
-  - using [GitHub linguist](https://github.com/github/linguist) ([linguist-js](https://github.com/Nixinova/LinguistJS)) to detect language for each file
-    - respect `plugin_languages_recent_categories` option
-    - directly pass file content rather than performing I/O and simulating a git repository
+   - using [GitHub linguist](https://github.com/github/linguist) ([linguist-js](https://github.com/Nixinova/LinguistJS)) to detect language for each file
+     - respect `plugin_languages_recent_categories` option
+     - directly pass file content rather than performing I/O and simulating a git repository
 3. Aggregate results
 
 ## 📅 Recently used languages
@@ -348,9 +350,10 @@ It will fetch a specified amount of recent push events and perform linguistic an
 
 > ⚠️ Note that *metrics* won't be able to use more events than GitHub API is able to provide
 
-*Example: display recently used languages from 400 GitHub events from last 2 weeks*
+*Example:* display recently used languages from 400 GitHub events from last 2 weeks
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_sections: recently-used
@@ -360,23 +363,25 @@ It will fetch a specified amount of recent push events and perform linguistic an
 
 > 🌐 Web instances must enable this feature in `settings.json`
 
-## 🥽 Controling which languages are displayed
+## 🥽 Controlling which languages are displayed
 
 Several options lets you customize which languages should be displayed.
 It is possible to ignore completely languages or those lower than a given threshold, skip repositories, and filter by language categories.
 
-*Example: hide HTML and CSS languages, skip lowlighter/metrics repository*
+*Example:* hide HTML and CSS languages, skip lowlighter/metrics repository
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_ignored: html, css
     plugin_languages_skipped: lowlighter/metrics
 ```
 
-*Example: hide languages with less than 2% usage*
+*Example:* hide languages with less than 2% usage
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_threshold: 2%
@@ -387,9 +392,10 @@ It is possible to ignore completely languages or those lower than a given thresh
 When using `indepth` mode, it is possible to hide languages per category.
 Supported categories are `data`, `markup`, `programming` and `prose`.
 
-*Example: hide data and prose languages from stats*
+*Example:* hide data and prose languages from stats
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_categories: data, prose
@@ -402,24 +408,27 @@ The plugin uses GitHub language colors, but it may be hard to distinguish them d
 It is possible to use custom colors using `plugin_languages_colors` option.
 
 The following syntaxes are supported:
+
 - A predefined set from [colorsets.json](colorsets.json) *(support limited to 8 languages max)*
 - `${language}:${color}` to change the color of a language *(case insensitive)*
 - `${n}:${color}` to change the color of the n-th language
 
 Both hexadecimal and [named color](https://developer.mozilla.org/en-US/docs/Web/CSS/color_value) are supported.
 
-*Example: using a predefined color set*
+*Example:* using a predefined color set
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_colors: rainbow
     plugin_languages_limit: 8
 ```
 
-*Example: setting JavaScript to red, the first language to blue and the second one to `#ff00aa`*
+*Example:* setting JavaScript to red, the first language to blue and the second one to `#ff00aa`
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
     plugin_languages_colors: javascript:red, 0:blue, 1:#ff00aa
@@ -431,12 +440,13 @@ This plugin is limited by [GitHub linguist](https://github.com/github/linguist) 
 
 To mitigate this, it is possible to use `plugin_languages_aliases` option and provide a list of overrides using the following syntax: `${language}:${alias}` *(case insensitive)*.
 
-*Example: display JavaScript as JS and TypeScript as TS*
+*Example:* display JavaScript as JS and TypeScript as TS
+
 ```yml
-- uses: lowlighter/metrics@latest
+- uses: mjun0812/github-metrics@v6
   with:
     plugin_languages: yes
-    plugin_languages_aliases: javascript:JS typescript:TS
+    plugin_languages_aliases: javascript:JS, typescript:TS
 ```
 
 ## ℹ️ Examples workflows
@@ -444,7 +454,7 @@ To mitigate this, it is possible to use `plugin_languages_aliases` option and pr
 <!--examples-->
 ```yaml
 name: Most used
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.languages.svg
   token: ${{ secrets.METRICS_TOKEN }}
@@ -456,9 +466,10 @@ with:
   plugin_languages_limit: 4
 
 ```
+
 ```yaml
 name: Most used (with details)
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.languages.details.svg
   token: ${{ secrets.METRICS_TOKEN }}
@@ -471,9 +482,10 @@ with:
   plugin_languages_limit: 4
 
 ```
+
 ```yaml
 name: Recently used
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.languages.recent.svg
   token: ${{ secrets.METRICS_TOKEN }}
@@ -487,9 +499,10 @@ with:
   plugin_languages_limit: 4
 
 ```
+
 ```yaml
 name: Indepth analysis
-uses: lowlighter/metrics@latest
+uses: mjun0812/github-metrics@v6
 with:
   filename: metrics.plugin.languages.indepth.svg
   token: ${{ secrets.METRICS_TOKEN }}

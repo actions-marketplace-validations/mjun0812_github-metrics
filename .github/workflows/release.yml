@@ -38,25 +38,25 @@ name: Release
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'When true, build artifacts but skip publish steps.'
+        description: "When true, build artifacts but skip publish steps."
         required: false
-        default: 'true'
+        default: "true"
 
 permissions:
-  contents: write   # GitHub Releases asset upload + floating-tag advance
-  packages: write   # GHCR push
-  id-token: write   # cosign keyless OIDC (M10)
+  contents: write # GitHub Releases asset upload + floating-tag advance
+  packages: write # GHCR push
+  id-token: write # cosign keyless OIDC (M10)
 
 env:
   REGISTRY_IMAGE: ghcr.io/mjun0812/github-metrics
-  # Keep in lockstep with GO_VERSION in go-ci.yml so the released
+  # Keep in lockstep with `go` in mise.toml so the released
   # binaries carry the same stdlib security fixes CI is pinned for.
   # go.mod's `go` line is only the minimum language version.
-  GO_VERSION: "1.26.11"
+  GO_VERSION: "1.26.12"
 
 jobs:
   docker-smoke:
@@ -72,8 +72,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       - name: Run M10 docker-smoke (build + --help + ≤900MB assertion)
-        # Inlined from the Makefile `docker-smoke` target so the step
-        # does not depend on the runner's preinstalled toolchain.
+        # Inlined from the `docker-smoke` mise task so the step does not
+        # depend on mise.
         run: go test -tags=docker_smoke -v ./tests/integration/...
 
   # Per-arch image build on a NATIVE runner (no QEMU emulation).
@@ -149,7 +149,7 @@ jobs:
             type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event.inputs.dry_run != 'true' }}
           # GitHub Actions cache, scoped per architecture so amd64 and
           # arm64 don't collide. mode=max keeps every intermediate
-          # layer — the `cargo install resvg` build stage and the
+          # layer — the resvg WebAssembly build stage and the
           # apt-get install of Noto fonts are the dominant cost
           # (several minutes, especially arm64 via QEMU — worth caching).
           cache-from: type=gha,scope=${{ matrix.arch }}
@@ -255,9 +255,11 @@ jobs:
           if [[ "${LATEST}" == "true" ]]; then
             tags+=(-t "${REGISTRY_IMAGE}:latest")
           fi
-          docker buildx imagetools create \
-            "${tags[@]}" \
-            $(printf "${REGISTRY_IMAGE}@sha256:%s " *)
+          sources=()
+          for digest in *; do
+            sources+=("${REGISTRY_IMAGE}@sha256:${digest}")
+          done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
 
       - name: Inspect multi-arch manifest (informational)
         run: |
@@ -268,7 +270,7 @@ jobs:
 
       - name: Sign multi-arch manifest (cosign keyless OIDC)
         env:
-          COSIGN_EXPERIMENTAL: '1'
+          COSIGN_EXPERIMENTAL: "1"
           LATEST: ${{ steps.tag.outputs.latest }}
         run: |
           cosign sign --yes "${REGISTRY_IMAGE}:${{ steps.tag.outputs.tag }}"
@@ -297,7 +299,7 @@ jobs:
         # Drop the binary into ~/.local/bin and prepend that to PATH
         # for subsequent steps.
         env:
-          GH_VERSION: '2.55.0'
+          GH_VERSION: "2.55.0"
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
@@ -318,9 +320,30 @@ jobs:
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
+      # The binaries embed resvg compiled to WebAssembly. Build it once
+      # (the module is the same for every target) with the Rust
+      # toolchain, wasm-opt and cargo-about pinned in mise.toml.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust aqua:WebAssembly/binaryen github:EmbarkStudios/cargo-about
+      - name: Build resvg.wasm
+        run: |
+          set -euo pipefail
+          ./scripts/build-resvg-wasm.sh
+          # A binary built without the module would need a resvg binary
+          # at run time, so never release one.
+          test -s internal/wasm/resvg/resvg.wasm
+          # The license notices of the crates inside the module, and the
+          # OFL license of the Liberation fonts the binaries embed, ship
+          # next to the binaries. They stay out of SHA256SUMS, whose
+          # filenames scripts/release-verify.sh restricts to binaries.
+          mkdir -p dist
+          cp internal/wasm/resvg/NOTICES.txt dist/THIRD_PARTY_NOTICES_resvg.txt
+          cp internal/render/fontmetrics/fonts/LICENSE.txt dist/THIRD_PARTY_NOTICES_liberation-fonts.txt
+
       - name: Cross-compile metrics-cli (linux/darwin × amd64/arm64)
         env:
-          CGO_ENABLED: '0'
+          CGO_ENABLED: "0"
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
@@ -334,6 +357,12 @@ jobs:
               -ldflags="-s -w -X main.version=${TAG}" \
               -o "${out}" ./cmd/metrics-cli
           done
+
+      # The GeoNames attribution (CC BY 4.0) for the city table the
+      # binaries embed ships next to them. It stays out of SHA256SUMS,
+      # whose filenames scripts/release-verify.sh restricts to binaries.
+      - name: Add third-party notices
+        run: cp internal/geo/NOTICE.txt dist/THIRD_PARTY_NOTICES_geonames.txt
 
       - name: Generate SHA256SUMS
         working-directory: dist
@@ -350,7 +379,7 @@ jobs:
         if: ${{ github.event.inputs.dry_run != 'true' }}
         working-directory: dist
         env:
-          COSIGN_EXPERIMENTAL: '1'
+          COSIGN_EXPERIMENTAL: "1"
         run: |
           set -euo pipefail
           for f in metrics-cli_* SHA256SUMS; do
@@ -387,14 +416,15 @@ jobs:
           #     re-runs after a CI flake; preserves any manual release-notes
           #     edits the maintainer may have made)
           #   - missing release   → `gh release create … --generate-notes` with
-          #     all 20 artifacts attached in one shot (4 binaries + SHA256SUMS +
-          #     per-artifact .sig / .cert / .cosign.bundle)
+          #     all 23 artifacts attached in one shot (4 binaries + SHA256SUMS +
+          #     per-artifact .sig / .cert / .cosign.bundle + the GeoNames,
+          #     resvg and Liberation fonts notices)
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists — uploading via --clobber"
-            gh release upload "${TAG}" * --clobber
+            gh release upload "${TAG}" ./* --clobber
           else
             echo "Release ${TAG} does not exist yet — creating with assets in one shot"
-            gh release create "${TAG}" * \
+            gh release create "${TAG}" ./* \
               --generate-notes \
               --title "${TAG}"
           fi

@@ -1,0 +1,59 @@
+# typos (crate-ci/typos) configuration: the spell checker the lefthook
+# hooks, `mise run lint` and the go-ci typos job run.
+#
+# typos matches a type's extend-glob against file names, not paths, so
+# each allowance below names the files it applies to and matches only
+# the text it allows there.
+
+[files]
+extend-exclude = [
+  # The GeoNames cities15000 dump scripts/build-geonames.sh writes:
+  # tens of thousands of place names.
+  "internal/geo/cities15000.tsv",
+  # Natural Earth country shapes, vendored with their LICENSE.md:
+  # country names and codes in many languages.
+  "assets/plugins/stargazers/worldmap/atlas/50m_countries.geojson",
+  # Cards the regen-doc-samples workflow renders from live GitHub data:
+  # their text is other people's, and nobody edits them by hand.
+  "docs/examples/",
+  # Upstream's own sample cards, and cards upstream rendered from live
+  # GitHub data, which docs/comparison.md shows beside ours.
+  "docs/original_examples/",
+  "docs/reference_examples/",
+  # Upstream's templates, kept as the source the Go partials port.
+  "assets/templates/**/*.ejs",
+  # GitHub's GraphQL schema and the client genqlient writes from it.
+  "internal/githubapi/schema.graphql",
+  "internal/githubapi/graphql_gen.go",
+  # GitHub API responses and pages the tests replay.
+  "tests/fixtures/**/*.json",
+  "tests/fixtures/**/*.html",
+]
+
+# ISO 3166 country codes, such as SOM and LSO: the country table and
+# the world map drawn from it.
+[type.country-codes]
+extend-glob = ["country_centroids.go", "worldmap.svg"]
+extend-ignore-re = ['ISO[23]: "[A-Z]{2,3}"', 'data-iso="[A-Z]{3}"']
+
+# "repositor" before its "y" / "ies" suffix, as upstream pluralizes it.
+[type.repository-plural]
+extend-glob = ["achievements.go", "data.go", "render.go", "partial.go"]
+extend-ignore-re = ['pluralY\(v, "repositor"\)', '[Rr]epositor(\[y/ies\]|\(y/ies\)|%s)']
+
+# "PNGs", which typos splits into "PN" and "Gs", and arbitre, the
+# GitHub Actions linter, in CONTRIBUTING.md, as a file has only one type.
+[type.png-plural]
+extend-glob = ["CONTRIBUTING.md", "rendering.md", "resvg_embedded_test.go"]
+extend-ignore-re = ['\bPNGs\b', '\barbitre\b']
+
+# arbitre, the GitHub Actions linter, in the files that pin and run it,
+# and its own config file's name.
+[type.arbitre]
+extend-glob = ["mise.toml", "tasks.toml", "lefthook.yml", "go-ci.yml", "arbitre.yaml"]
+extend-ignore-re = ['\barbitre\b']
+
+# The German long date in the locale tests.
+[type.german-date]
+extend-glob = ["datetime_test.go"]
+extend-ignore-re = ['"6\. Oktober 2024"']

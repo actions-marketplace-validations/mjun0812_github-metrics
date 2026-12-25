@@ -99,13 +99,13 @@ func darken(hex string) string {
 	if len(hex) != 7 || hex[0] != '#' {
 		return hex
 	}
-	v, err := strconv.ParseUint(hex[1:], 16, 32)
+	rgb, err := strconv.ParseUint(hex[1:], 16, 32)
 	if err != nil {
 		return hex
 	}
-	r := (v >> 16) & 0xFF
-	g := (v >> 8) & 0xFF
-	b := v & 0xFF
+	r := (rgb >> 16) & 0xFF
+	g := (rgb >> 8) & 0xFF
+	b := rgb & 0xFF
 	return fmt.Sprintf("#%02X%02X%02X", r/2, g/2, b/2)
 }
 
@@ -225,9 +225,6 @@ func truncateName(name string, limit int) string {
 // stray "★ N" badge from #422 was a regression). The chip width is
 // content-driven, matching upstream's natural flex sizing (#557).
 func Partial(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -309,11 +306,11 @@ func writeChip(b *strings.Builder, chipX, chipY float64, idx int, c NotableContr
 		gx := cx + chipGaugeMargin
 		gy := centerY - chipGaugeSize/2
 		writeChipGauge(b, gx, gy, s.fraction, s.value, style.text)
-		ix := gx + chipGaugeSize + chipGaugeMargin + chipIconMargin
-		iy := centerY - chipIconSize/2
+		iconX := gx + chipGaugeSize + chipGaugeMargin + chipIconMargin
+		iconY := centerY - chipIconSize/2
 		fmt.Fprintf(b, `<g transform="translate(%s,%s) scale(%s)" fill="%s">%s</g>`,
-			itoa(ix), itoa(iy), chipIconScale, iconColor, s.icon)
-		cx = ix + chipIconSize
+			itoa(iconX), itoa(iconY), chipIconScale, iconColor, s.icon)
+		cx = iconX + chipIconSize
 	}
 	b.WriteString(`</g>`)
 }

@@ -8,20 +8,27 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/engine"
 )
 
-// TestRunWith_NewInvocationError covers required login validation.
-func TestRunWith_NewInvocationError(t *testing.T) {
+// TestRunWith_LoginUnresolved asserts a run without a user input fails
+// when the token cannot read its owner and no repository is known.
+func TestRunWith_LoginUnresolved(t *testing.T) {
 	t.Parallel()
 	err := runWith(context.Background(), runOptions{
-		Env:       []string{"INPUT_TOKEN=ghp_mock_pat_valid"},
-		Stdout:    io.Discard,
+		Env: []string{
+			"INPUT_TOKEN=ghp_mock_pat_valid",
+			"INPUT_COMBINED=yes",
+			"INPUT_OUTPUT_ACTION=none",
+		},
+		Stderr:    io.Discard,
 		OutputDir: t.TempDir(),
+		BuildDeps: buildTestDeps(t, newFakeREST()),
 	})
-	if err == nil || !strings.Contains(err.Error(), "user") {
-		t.Fatalf("expected user input error, got %v", err)
+	if !errors.Is(err, errLoginUnresolved) {
+		t.Fatalf("err = %v, want errLoginUnresolved", err)
 	}
 }
 
@@ -45,7 +52,7 @@ func TestRunWith_CommitterSuccess(t *testing.T) {
 			// the single-file commit path, so opt into combined mode.
 			"INPUT_COMBINED=yes",
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: outDir,
 		BuildDeps: buildTestDeps(t, rest),
 	})
@@ -59,8 +66,8 @@ func TestRunWith_CommitterSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile github_output: %v", err)
 	}
-	if !strings.Contains(string(outBody), "metrics_url=") {
-		t.Fatalf("metrics_url output missing: %q", outBody)
+	if !strings.Contains(string(outBody), "metrics_url=https://github.com/o/r/blob/main/github-metrics.svg") {
+		t.Fatalf("metrics_url output is not GitHub's html_url: %q", outBody)
 	}
 }
 
@@ -82,10 +89,10 @@ func TestRunWith_ComputeError(t *testing.T) {
 			// rejects the unregistered template with the expected wording.
 			"INPUT_COMBINED=yes",
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: t.TempDir(),
 		BuildDeps: func(context.Context, *Invocation) (engine.Deps, error) {
-			return engine.Deps{}, nil
+			return engine.MockedDeps(), nil
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "engine.Compute") {
@@ -107,13 +114,13 @@ func TestRunWith_WriteOutputError(t *testing.T) {
 			"GITHUB_ACTOR=octocat",
 			"INPUT_USER=octocat",
 			"INPUT_TOKEN=ghp_mock_pat_valid",
-			"INPUT_DRYRUN=yes",
-			// Combined mode so we exercise writeOutputFile (the test's
+			"INPUT_OUTPUT_ACTION=none",
+			// Combined mode so we exercise writeOutput (the test's
 			// blocker path is a file, breaking mkdir on the single
 			// output path with the expected "write output" wording).
 			"INPUT_COMBINED=yes",
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: blocker,
 		BuildDeps: buildTestDeps(t, newFakeREST()),
 	})
@@ -135,10 +142,10 @@ func TestRunWith_BuildDepsError(t *testing.T) {
 			"INPUT_TOKEN=ghp_mock_pat_valid",
 			"INPUT_DRYRUN=yes",
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: t.TempDir(),
 		BuildDeps: func(context.Context, *Invocation) (engine.Deps, error) {
-			return engine.Deps{}, errBoom
+			return engine.Deps{Now: time.Now}, errBoom
 		},
 	})
 	if !errors.Is(err, errBoom) {
@@ -152,6 +159,7 @@ func TestRunWith_QuotaInsufficientSkips(t *testing.T) {
 	t.Parallel()
 	rest := newFakeREST()
 	rest.rateBody = `{"resources":{"core":{"remaining":0,"limit":5000,"reset":0},"graphql":{"remaining":5000,"limit":5000,"reset":0},"search":{"remaining":30,"limit":30,"reset":0}}}`
+	outDir := t.TempDir()
 	err := runWith(context.Background(), runOptions{
 		Env: []string{
 			"GITHUB_REPOSITORY=mjun0812/test-repo",
@@ -159,9 +167,10 @@ func TestRunWith_QuotaInsufficientSkips(t *testing.T) {
 			"INPUT_USER=octocat",
 			"INPUT_TOKEN=ghp_mock_pat_valid",
 			"INPUT_DRYRUN=yes",
+			"INPUT_OUTPUT_DIR=" + outDir,
 		},
-		Stdout:    io.Discard,
-		OutputDir: t.TempDir(),
+		Stderr:    io.Discard,
+		OutputDir: outDir,
 		BuildDeps: buildTestDeps(t, rest),
 	})
 	if err != nil {
@@ -178,17 +187,12 @@ func TestRunWith_QuotaInsufficientSkips(t *testing.T) {
 func TestRunCLIWith_NonDryrunCommitterInitError(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "github-metrics.svg")
-	err := runCLIWith(context.Background(), &CLIFlags{
-		User:     "octocat",
-		Template: "classic",
-		Output:   "svg",
-		Filename: out,
-		Dryrun:   false,
-		Plugins:  map[string]string{},
-	}, runOptions{
+	err := runWith(context.Background(), runOptions{
+		Args:      []string{"--user", "octocat", "--template", "classic", "--output", "svg", "--filename", out},
 		Env:       []string{"GITHUB_TOKEN=ghp_mock_pat_valid"},
 		OutputDir: t.TempDir(),
 		BuildDeps: buildTestDeps(t, newFakeREST()),
+		Stderr:    io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "committer init") {
 		t.Fatalf("expected committer init error, got %v", err)

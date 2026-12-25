@@ -6,8 +6,6 @@ import (
 	"errors"
 	"image/jpeg"
 	"image/png"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -19,16 +17,12 @@ import (
 // deterministic 40x30 image.
 const resvgFixtureSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#ff0000"/></svg>`
 
-// withResvg constructs a Resvg or skips when the binary is unavailable.
-// Resolution mirrors ResvgOpts.normalize (METRICS_RESVG_PATH → PATH) so
-// contributors can point the tests at a local build.
+// withResvg constructs a *Resvg or skips the test when no resvg
+// is available: neither the embedded module (built by `mise run
+// resvg-wasm`) nor a resvg binary (METRICS_RESVG_PATH or PATH). CI
+// builds the module, so these tests run there.
 func withResvg(t *testing.T) *Resvg {
 	t.Helper()
-	if os.Getenv(resvgPathEnv) == "" {
-		if _, err := exec.LookPath("resvg"); err != nil {
-			t.Skip("resvg binary unavailable: set METRICS_RESVG_PATH or add resvg to PATH")
-		}
-	}
 	r, err := NewResvg(ResvgOpts{})
 	if err != nil {
 		t.Skipf("resvg unavailable: %v", err)
@@ -36,8 +30,6 @@ func withResvg(t *testing.T) *Resvg {
 	return r
 }
 
-// TestResvg_PNG_Decodable confirms the PNG branch returns bytes with a
-// valid PNG magic number that decode to the fixture's dimensions.
 func TestResvg_PNG_Decodable(t *testing.T) {
 	r := withResvg(t)
 
@@ -47,9 +39,6 @@ func TestResvg_PNG_Decodable(t *testing.T) {
 	}
 	if res.MIME != "image/png" {
 		t.Errorf("MIME = %q, want image/png", res.MIME)
-	}
-	if !bytes.HasPrefix(res.Body, []byte("\x89PNG")) {
-		t.Errorf("Body missing PNG magic number; got %x", res.Body[:min(8, len(res.Body))])
 	}
 	img, err := png.Decode(bytes.NewReader(res.Body))
 	if err != nil {
@@ -77,9 +66,6 @@ func TestResvg_JPEG_Decodable(t *testing.T) {
 	}
 	if res.MIME != "image/jpeg" {
 		t.Errorf("MIME = %q, want image/jpeg", res.MIME)
-	}
-	if !bytes.HasPrefix(res.Body, []byte("\xff\xd8")) {
-		t.Errorf("Body missing JPEG magic number; got %x", res.Body[:min(2, len(res.Body))])
 	}
 	img, err := jpeg.Decode(bytes.NewReader(res.Body))
 	if err != nil {
@@ -130,7 +116,7 @@ func TestApplyPadding(t *testing.T) {
 		}
 	})
 
-	t.Run("unparseable root dims return input unchanged", func(t *testing.T) {
+	t.Run("unparsable root dims return input unchanged", func(t *testing.T) {
 		const noDims = `<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>`
 		out, w, h := applyPadding(noDims, parsePadding([]string{"0, 20"}, nil))
 		if out != noDims || w != 0 || h != 0 {

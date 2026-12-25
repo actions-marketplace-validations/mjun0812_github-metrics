@@ -239,6 +239,19 @@ func (c *SVGColumn) Field(iconPlaceholder, label string) {
 	c.y += h
 }
 
+// FieldWithTitle appends a field row like Field, grouped with a
+// `<title>` holding title, which a browser shows as a tooltip when the
+// SVG is opened directly. An empty title appends a plain Field.
+func (c *SVGColumn) FieldWithTitle(iconPlaceholder, label, title string) {
+	if title == "" {
+		c.Field(iconPlaceholder, label)
+		return
+	}
+	m, h := SVGField(c.X, c.y, c.Width, iconPlaceholder, label)
+	c.b.WriteString("<g><title>" + escapeXML(title) + "</title>" + m + "</g>")
+	c.y += h
+}
+
 // Calendar appends the mini contribution calendar as one row and
 // advances the cursor. A nil / empty day slice is a no-op.
 func (c *SVGColumn) Calendar(days []plugins.ContributionDay) {
@@ -573,22 +586,22 @@ const (
 // consumed (SubHeaderPitch).
 func SVGSubHeader(centerX, top, maxWidth float64, label string) (string, float64) {
 	baseline := top + svgSubHeaderTop + svgSubHeaderBand/2 + svgBodyFont*baselineRatio
-	m := SVGText(centerX, baseline, label, SVGTextOpts{
+	markup := SVGText(centerX, baseline, label, SVGTextOpts{
 		Size:     svgBodyFont,
 		Fill:     svgHeaderFill,
 		Anchor:   "middle",
 		MaxWidth: maxWidth,
 	})
-	return m, SubHeaderPitch
+	return markup, SubHeaderPitch
 }
 
 const (
-	// `.chart-bars` bar geometry: 7px-wide rounded bars whose height maps
-	// a 0..1 share onto svgBarMaxHeight (upstream `.bar { width: 7px;
-	// border-radius: 5px }` with the height set inline). The tiny value
-	// label above each bar is 6px (`.value { font-size: 6px }`); the
-	// x-axis label below is 10px grey (`.entry { font-size: 10px; color:
-	// #666666 }`).
+	// VBarLabelPitch leaves room for a two-digit day tick with fallback fonts.
+	VBarLabelPitch = 16.0
+	// VBarMinPitch allows a 6px bar and a 2px gap.
+	VBarMinPitch = 6.0 + svgBarGap
+	svgBarGap    = 2.0
+
 	svgBarWidth     = 7.0
 	svgBarMaxHeight = 50.0
 	svgBarRadius    = 3.0
@@ -598,6 +611,9 @@ const (
 	svgBarLabelGap  = 2.0
 	svgBarTopGap    = 8.0 // `.chart-bars { margin-top: 8px }`
 	svgBarLabelFill = "#666666"
+	// svgBarTextSafety widens measured bar text by the ~14% fallback
+	// fonts in viewers' browsers can add, before keeping it in bounds.
+	svgBarTextSafety = 1.14
 )
 
 // VBar is one bar of a vertical chart-bars column. Value is the small
@@ -618,19 +634,30 @@ type VBar struct {
 // block top at y=top. Bar fills use the literal contribution-graph ramp
 // (resvg does not resolve the CSS variables). Returns the markup and the
 // height the block consumes. A caption row is reserved only when some bar
-// carries one.
+// carries one. Upright values too wide to sit side by side are thinned:
+// one that would overlap the value drawn before it is not drawn.
 func SVGVBars(x, top, width float64, bars []VBar) (string, float64) {
 	if len(bars) == 0 {
 		return "", 0
 	}
+	span := width / float64(len(bars))
+	dense := span < VBarLabelPitch
+	barWidth := min(svgBarWidth, max(1, math.Floor(span)-svgBarGap))
 	valueRoom := svgBarValueFont + svgBarValueGap
+	if dense {
+		// Rotated values extend upwards by their text width.
+		for _, bar := range bars {
+			valueRoom = max(valueRoom, math.Ceil(fontmetrics.Width(bar.Value, svgBarValueFont)*svgBarTextSafety)+svgBarValueGap)
+		}
+	}
 	barsTop := top + svgBarTopGap
 	baseline := barsTop + valueRoom + svgBarMaxHeight
 	labelBaseline := baseline + svgBarLabelGap + svgBarLabelFont
 	captionBaseline := labelBaseline + svgBarLabelFont
 
-	span := width / float64(len(bars))
 	hasCaption := false
+	// Where the value drawn last ends, and its baseline.
+	valueRight, valueBaseline := math.Inf(-1), 0.0
 
 	var b strings.Builder
 	b.WriteString(`<g data-block="chart-bars">`)
@@ -641,21 +668,37 @@ func SVGVBars(x, top, width float64, bars []VBar) (string, float64) {
 			barH = 0
 		}
 		barTop := baseline - barH
-		if bar.Value != "" {
-			b.WriteString(SVGText(center, barTop-svgBarValueGap, bar.Value, SVGTextOpts{
-				Size: svgBarValueFont, Fill: svgBarLabelFill, Anchor: "middle",
-			}))
+		if dense && bar.Value != "" {
+			baselineX, baselineY := pos(center+svgBarValueFont/3), pos(barTop-svgBarValueGap)
+			fmt.Fprintf(&b, `<text x="%s" y="%s" transform="rotate(-90 %s %s)" font-size="%d" fill="%s">%s</text>`,
+				baselineX, baselineY, baselineX, baselineY, int(svgBarValueFont), svgBarLabelFill, escapeXML(bar.Value))
+		} else if bar.Value != "" {
+			valueCenter := barTextCenter(center, bar.Value, svgBarValueFont)
+			half := fontmetrics.Width(bar.Value, svgBarValueFont) * svgBarTextSafety / 2
+			// A value that would run into the one drawn before it, on a
+			// bar about as tall, is left out.
+			if valueCenter-half >= valueRight || math.Abs(barTop-svgBarValueGap-valueBaseline) >= svgBarValueFont {
+				b.WriteString(SVGText(valueCenter, barTop-svgBarValueGap, bar.Value, SVGTextOpts{
+					Size: svgBarValueFont, Fill: svgBarLabelFill, Anchor: "middle",
+				}))
+				valueRight, valueBaseline = valueCenter+half, barTop-svgBarValueGap
+			}
 		}
 		fmt.Fprintf(&b,
 			`<rect x="%s" y="%s" width="%d" height="%s" rx="%d" ry="%d" fill=%q/>`,
-			pos(center-svgBarWidth/2), pos(barTop), int(svgBarWidth), pos(barH),
+			pos(center-barWidth/2), pos(barTop), int(barWidth), pos(barH),
 			int(svgBarRadius), int(svgBarRadius), CalendarLevelColor(bar.Level))
-		b.WriteString(SVGText(center, labelBaseline, bar.Label, SVGTextOpts{
+		if dense && bar.Label != "" {
+			// Keep both lines of each tick together inside its own column.
+			half := max(fontmetrics.Width(bar.Label, svgBarLabelFont), fontmetrics.Width(bar.Caption, svgBarLabelFont)) * svgBarTextSafety / 2
+			center = min(max(center, x+half), x+width-half)
+		}
+		b.WriteString(SVGText(barTextCenter(center, bar.Label, svgBarLabelFont), labelBaseline, bar.Label, SVGTextOpts{
 			Size: svgBarLabelFont, Fill: svgBarLabelFill, Anchor: "middle",
 		}))
 		if bar.Caption != "" {
 			hasCaption = true
-			b.WriteString(SVGText(center, captionBaseline, bar.Caption, SVGTextOpts{
+			b.WriteString(SVGText(barTextCenter(center, bar.Caption, svgBarLabelFont), captionBaseline, bar.Caption, SVGTextOpts{
 				Size: svgBarLabelFont, Fill: svgBarLabelFill, Anchor: "middle",
 			}))
 		}
@@ -667,4 +710,20 @@ func SVGVBars(x, top, width float64, bars []VBar) (string, float64) {
 		height += svgBarLabelFont
 	}
 	return b.String(), height
+}
+
+// VBarTextWidth returns the width SVGVBars allows for a tick label or
+// caption, including the fallback-font headroom.
+func VBarTextWidth(text string) float64 {
+	return fontmetrics.Width(text, svgBarLabelFont) * svgBarTextSafety
+}
+
+// barTextCenter returns the anchor for middle-anchored bar text, moved
+// inward from the bar center just enough that the text stays on the
+// card. Text may spill into the block's side padding, as upstream's
+// overflowing `.chart-bars` labels do, but densely packed bars put the
+// outermost centers closer to the card edge than half a label's width.
+func barTextCenter(center float64, text string, size float64) float64 {
+	half := fontmetrics.Width(text, size) * svgBarTextSafety / 2
+	return min(max(center, half), float64(CardWidth)-half)
 }

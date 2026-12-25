@@ -8,15 +8,15 @@ This plugin displays recently starred repositories.
 
 ![stars sample](../examples/plugin-stars.svg)
 
-> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `make docs-examples`.
+> Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `mise run docs-examples`.
 
 <!-- AUTOGEN_START: config-table -->
 ## Configuration (inputs)
 
 | Input | Description | Default | Required | Type |
 | ----- | ----------- | ------- | -------- | ---- |
-| `plugin_stars` | Enable stars plugin | `no` | no | boolean |
-| `plugin_stars_limit` | Display limit | `4` | no | number |
+| <a id="plugin_stars"></a>`plugin_stars` | Enable stars plugin | `no` | no | boolean |
+| <a id="plugin_stars_limit"></a>`plugin_stars_limit` | Display limit | `4` | no | number (1–100) |
 <!-- AUTOGEN_END: config-table -->
 
 <!-- AUTOGEN_START: usage-snippet -->
@@ -25,7 +25,7 @@ This plugin displays recently starred repositories.
 ### GitHub Action
 
 ```yaml
-- uses: mjun0812/github-metrics@v5
+- uses: mjun0812/github-metrics@v6
   with:
     user: <your-login>
     token: ${{ secrets.METRICS_TOKEN }}

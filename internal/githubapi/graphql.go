@@ -3,12 +3,14 @@ package githubapi
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
 
 	"github.com/mjun0812/github-metrics/internal/config"
 	"github.com/mjun0812/github-metrics/internal/httpx"
+	fixtures "github.com/mjun0812/github-metrics/tests/fixtures/github/graphql"
 )
 
 //go:generate go run ../tools/gen-graphql
@@ -20,15 +22,22 @@ const DefaultGraphQLURL = "https://api.github.com/graphql"
 // transport (retryable HTTP + MOCKED_TOKEN panic guard) and exposes
 // the typed query methods that plugins consume.
 type GraphQL struct {
-	client    graphql.Client
-	baseURL   string
-	tokenKind TokenKind
+	client     graphql.Client
+	httpClient *http.Client
+	baseURL    string
+	tokenKind  TokenKind
+}
+
+// NewMockGraphQL serves the offline demo without an HTTP transport.
+func NewMockGraphQL() *GraphQL {
+	return &GraphQL{client: fixtures.Client{}, tokenKind: TokenMocked}
 }
 
 // NewGraphQL constructs the GraphQL client. The token is validated and
 // classified up front; for TokenMocked the transport is wrapped in
 // [newMockedGuard] so any request that escapes to a real GitHub host
-// fails loudly (FR-017).
+// fails loudly (FR-017). customBaseURL gets /graphql appended to its
+// path when the path does not end with it.
 func NewGraphQL(token config.Token, customBaseURL string, opts httpx.Options) (*GraphQL, error) {
 	if err := ValidateToken(token.Reveal()); err != nil {
 		return nil, err
@@ -38,10 +47,9 @@ func NewGraphQL(token config.Token, customBaseURL string, opts httpx.Options) (*
 		opts.Transport = newMockedGuard(opts.Transport)
 	}
 
-	base := customBaseURL
-	if base == "" {
-		base = DefaultGraphQLURL
-	}
+	opts.ObserveAttempt = graphqlRequest.record
+
+	base := graphQLEndpoint(customBaseURL)
 
 	// Wrap the project's retryable http.Client with a header-injecting
 	// RoundTripper so every outbound GraphQL request gets the standard
@@ -61,10 +69,30 @@ func NewGraphQL(token config.Token, customBaseURL string, opts httpx.Options) (*
 	// heuristic) surfaces as ErrEmptyGraphQLResponse instead of being
 	// swallowed as a zero-valued success (#732).
 	return &GraphQL{
-		client:    newEmptyDataGuardClient(graphql.NewClient(base, authedClient)),
-		baseURL:   base,
-		tokenKind: kind,
+		client:     newEmptyDataGuardClient(graphql.NewClient(base, authedClient)),
+		httpClient: authedClient,
+		baseURL:    base,
+		tokenKind:  kind,
 	}, nil
+}
+
+// graphQLEndpoint returns the GraphQL endpoint for base, appending
+// /graphql to its path when the path does not already end with it, as
+// upstream's octokit does for github_api_graphql; a query string or
+// fragment stays after the path. "" gives DefaultGraphQLURL.
+func graphQLEndpoint(base string) string {
+	if base == "" {
+		return DefaultGraphQLURL
+	}
+	path, queryAndFragment := base, ""
+	if queryStart := strings.IndexAny(base, "?#"); queryStart >= 0 {
+		path, queryAndFragment = base[:queryStart], base[queryStart:]
+	}
+	path = strings.TrimRight(path, "/")
+	if strings.HasSuffix(path, "/graphql") {
+		return path + queryAndFragment
+	}
+	return path + "/graphql" + queryAndFragment
 }
 
 // Client exposes the underlying genqlient client.
@@ -98,9 +126,23 @@ func (g *GraphQL) Repository(ctx context.Context, login, repo string) (*Reposito
 // beginning when after is nil). Callers thread the
 // `pageInfo.endCursor` from one response into the next to walk the
 // entire connection; the base plugin's repositories.go does so with a
-// batch-halving retry strategy that mirrors upstream.
-func (g *GraphQL) UserRepositories(ctx context.Context, login string, first int, after *string) (*UserRepositoriesResponse, error) {
-	return UserRepositories(ctx, g.client, login, first, after)
+// batch-halving retry strategy that mirrors upstream. tokenOwner, set
+// when the token belongs to login, adds whether the token's owner watches
+// and starred each repository.
+func (g *GraphQL) UserRepositories(ctx context.Context, login string, first int, after *string, tokenOwner bool) (*UserRepositoriesResponse, error) {
+	return UserRepositories(ctx, g.client, login, first, after, tokenOwner)
+}
+
+// UserWatching fetches a page of 100 of the repositories login watches,
+// from the `after` cursor.
+func (g *GraphQL) UserWatching(ctx context.Context, login string, after *string) (*UserWatchingResponse, error) {
+	return UserWatching(ctx, g.client, login, after)
+}
+
+// UserStarredNames fetches a page of the names of 100 of the
+// repositories login starred, from the `after` cursor.
+func (g *GraphQL) UserStarredNames(ctx context.Context, login string, after *string) (*UserStarredNamesResponse, error) {
+	return UserStarredNames(ctx, g.client, login, after)
 }
 
 // OrganizationRepositories is the organization-side equivalent of
@@ -110,10 +152,17 @@ func (g *GraphQL) OrganizationRepositories(ctx context.Context, login string, fi
 	return OrganizationRepositories(ctx, g.client, login, first, after)
 }
 
+// RepositoryWatchers fetches a page of the logins watching the
+// repository owner/name, first at most 100, from the `after` cursor.
+func (g *GraphQL) RepositoryWatchers(ctx context.Context, owner, name string, first int, after *string) (*RepositoryWatchersResponse, error) {
+	return RepositoryWatchers(ctx, g.client, owner, name, first, after)
+}
+
 // OrganizationMembers fetches a page of an organization's members. The
-// `after` cursor enables paging.
-func (g *GraphQL) OrganizationMembers(ctx context.Context, login string, first int, after *string) (*OrganizationMembersResponse, error) {
-	return OrganizationMembers(ctx, g.client, login, first, after)
+// `after` cursor enables paging. size bounds the fetched avatar
+// resolution via avatarUrl(size:) so embedded base64 stays small.
+func (g *GraphQL) OrganizationMembers(ctx context.Context, login string, first, size int, after *string) (*OrganizationMembersResponse, error) {
+	return OrganizationMembers(ctx, g.client, login, first, size, after)
 }
 
 // UserContributionCommits fetches the trailing-year commit-contribution
@@ -180,16 +229,18 @@ func (g *GraphQL) UserStarredRepositories(ctx context.Context, login string, fir
 // across the user's issues and issue comments. Consumed by the
 // "reactions" plugin. The reactions connection is paginated with
 // last: 100 because GitHub rejects a bare nodes selection on a
-// connection without a first/last argument (see #472).
+// connection without a first/last argument (see #472). A first of 0 or
+// less leaves that connection out of the query.
 func (g *GraphQL) UserReactions(ctx context.Context, login string, issuesFirst, commentsFirst int) (*UserReactionsResponse, error) {
-	return UserReactions(ctx, g.client, login, issuesFirst, commentsFirst)
+	return UserReactions(ctx, g.client, login, issuesFirst, commentsFirst, issuesFirst > 0, commentsFirst > 0)
 }
 
-// UserFollowers fetches the user's followers + following pages.
-// Consumed by the "people" plugin. size bounds the fetched avatar
-// resolution via avatarUrl(size:) so embedded base64 stays small.
-func (g *GraphQL) UserFollowers(ctx context.Context, login string, first, size int) (*UserFollowersResponse, error) {
-	return UserFollowers(ctx, g.client, login, first, size)
+// UserFollowers fetches a page of the user's followers and of whom they
+// follow, each only when asked for and after its own cursor. Consumed
+// by the "people" plugin. size bounds the fetched avatar resolution via
+// avatarUrl(size:) so embedded base64 stays small.
+func (g *GraphQL) UserFollowers(ctx context.Context, login string, first, size int, followers bool, followersAfter *string, following bool, followingAfter *string) (*UserFollowersResponse, error) {
+	return UserFollowers(ctx, g.client, login, first, size, followers, followersAfter, following, followingAfter)
 }
 
 // ViewerSponsors fetches sponsorshipsAsMaintainer (active + past) and
@@ -215,23 +266,50 @@ func (g *GraphQL) UserNotable(ctx context.Context, login string, first int, afte
 	return UserNotable(ctx, g.client, login, first, after, types, self)
 }
 
-// OwnerStargazersRepos fetches the top repos owned by login (a user or
-// an organization) and their stargazers (latest N) for the
-// "stargazers" plugin (spec 013).
-func (g *GraphQL) OwnerStargazersRepos(ctx context.Context, login string, repoFirst, starFirst int) (*OwnerStargazersReposResponse, error) {
-	return OwnerStargazersRepos(ctx, g.client, login, repoFirst, starFirst)
+// UserContributedRepositories fetches the first repositories on other
+// accounts that login committed to, most recently updated first. The
+// languages plugin's indepth analysis clones them.
+func (g *GraphQL) UserContributedRepositories(ctx context.Context, login string, first int) (*UserContributedRepositoriesResponse, error) {
+	return UserContributedRepositories(ctx, g.client, login, first)
 }
 
-// ViewerPinnedItems fetches the viewer's pinned repositories for the
-// "repositories" plugin's Pinned slot (spec 013).
-func (g *GraphQL) ViewerPinnedItems(ctx context.Context, first int) (*ViewerPinnedItemsResponse, error) {
-	return ViewerPinnedItems(ctx, g.client, first)
+// RepositoriesStargazers fetches the first page of up to 100 stargazers,
+// newest first, of each repository with one of the given node IDs.
+// Consumed by the "stargazers" plugin.
+func (g *GraphQL) RepositoriesStargazers(ctx context.Context, ids []string) (*RepositoriesStargazersResponse, error) {
+	return RepositoriesStargazers(ctx, g.client, ids)
+}
+
+// RepositoryStargazers fetches one page of up to 100 stargazers of
+// owner/name, newest first, starting after the given cursor (nil for the
+// first page). Consumed by the "stargazers" plugin.
+func (g *GraphQL) RepositoryStargazers(ctx context.Context, owner, name string, after *string) (*RepositoryStargazersResponse, error) {
+	return RepositoryStargazers(ctx, g.client, owner, name, after)
+}
+
+// UserPinnedItems fetches the repositories a user pinned on their
+// profile, for the "repositories" plugin's Pinned slot.
+func (g *GraphQL) UserPinnedItems(ctx context.Context, login string, first int) (*UserPinnedItemsResponse, error) {
+	return UserPinnedItems(ctx, g.client, login, first)
+}
+
+// OrganizationPinnedItems fetches the repositories an organization
+// pinned on its profile, for the "repositories" plugin's Pinned slot.
+func (g *GraphQL) OrganizationPinnedItems(ctx context.Context, login string, first int) (*OrganizationPinnedItemsResponse, error) {
+	return OrganizationPinnedItems(ctx, g.client, login, first)
 }
 
 // UserLists fetches the user's starlists (user.lists) and their items
 // in a single round-trip. Consumed by the "starlists" plugin (spec 014).
 func (g *GraphQL) UserLists(ctx context.Context, login string, listsFirst, itemsFirst int) (*UserListsResponse, error) {
 	return UserLists(ctx, g.client, login, listsFirst, itemsFirst)
+}
+
+// UserListItems fetches a page of a starlist's items by the list's node
+// id. The `after` cursor enables paging past the first page UserLists
+// returns.
+func (g *GraphQL) UserListItems(ctx context.Context, id string, first int, after *string) (*UserListItemsResponse, error) {
+	return UserListItems(ctx, g.client, id, first, after)
 }
 
 // graphqlAuthTransport adds the Authorization and Accept headers that

@@ -11,6 +11,8 @@ package starlists
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,13 +25,21 @@ import (
 const Name = "starlists"
 
 // Plugin is the singleton registered with the global plugin registry.
-var Plugin plugins.Plugin = &starlistsPlugin{}
+var Plugin plugins.Plugin = &starlistsPlugin{shuffle: rand.Shuffle, navigator: graphqlNavigatorFor}
 
 func init() {
 	plugins.Register(Plugin)
 }
 
-type starlistsPlugin struct{}
+type starlistsPlugin struct {
+	// shuffle reorders each list's repositories when
+	// plugin_starlists_shuffle_repositories is set; tests replace it to
+	// get a fixed order.
+	shuffle func(n int, swap func(i, j int))
+	// navigator builds the Navigator a run fetches the lists with;
+	// tests replace it with a fake.
+	navigator func(pc *plugins.PluginContext, login string, in starlistsInputs) Navigator
+}
 
 func (p *starlistsPlugin) Name() string { return Name }
 
@@ -55,18 +65,28 @@ type Starlist struct {
 	Languages    []plugins.LanguageStat `json:"languages,omitempty"`
 	Repositories []Repository           `json:"repositories,omitempty"`
 	URL          string                 `json:"-"` // internal: used by language analysis
-	Repos        []string               `json:"-"` // internal: repos extracted from detail page
+	Repos        []ListedRepository     `json:"-"` // internal: repos extracted from detail page
 }
 
 // Repository is one repo card rendered inside a starlist (upstream EJS
 // `<div class="repositories">` block). It carries only the fields the
 // user.lists GraphQL items already project — name + description; no
-// extra per-repo fetch is performed. IsPrivate is kept internal so the
-// repositories_skip_private filter can drop private repos before render.
+// extra per-repo fetch is performed. IsPrivate is kept internal so
+// private repos can be dropped before render unless repositories_private
+// is show.
 type Repository struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	IsPrivate   bool   `json:"-"`
+}
+
+// ListedRepository is a repository of a starlist with its primary
+// language, which language analysis counts, as upstream does.
+type ListedRepository struct {
+	Name      string
+	Language  string
+	Color     string
+	IsPrivate bool
 }
 
 // Navigator abstracts the upstream-data fetch so non-network tests can
@@ -76,26 +96,31 @@ type Repository struct {
 // answers both — see graphql_navigator.go).
 type Navigator interface {
 	FetchLists(ctx context.Context, url string) ([]Starlist, error)
-	FetchRepos(ctx context.Context, listURL string) ([]string, error)
+	FetchRepos(ctx context.Context, listURL string) ([]ListedRepository, error)
 }
-
-// NavigatorKey is the inputs map slot tests use to inject a fake
-// Navigator. Production code never sets this — the plugin falls back to
-// pc.Render.
-const NavigatorKey = "_test_starlists_navigator"
 
 type starlistsInputs struct {
 	limit             int
 	limitRepositories int
 	languages         bool
-	skipPrivate       bool
+	hidePrivate       bool
+	excludePrivate    bool
+	shuffle           bool
 }
 
 func (p *starlistsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
 	in := parseInputs(pc.Inputs)
+
+	// Gate on the user-facing `plugin_starlists` input so the plugin
+	// stays silent (no Data.Errors entries) when never requested.
+	if !pluginutil.Truthy(pc.Inputs["plugin_starlists"]) {
+		return &Result{
+			Skipped:       true,
+			SkippedReason: plugins.SkipReasonDisabled,
+			List:          []Starlist{},
+			Languages:     in.languages,
+		}, nil
+	}
 
 	if reason, skip := plugins.RequireUserMode(pc, Name); skip {
 		return &Result{
@@ -106,12 +131,11 @@ func (p *starlistsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 		}, nil
 	}
 
-	// Gate on the user-facing `plugin_starlists` input so the plugin
-	// stays silent (no Data.Errors entries) when never requested.
-	if !pluginutil.Truthy(pc.Inputs["plugin_starlists"]) {
+	// Star lists belong to users; organizations have none.
+	if reason, skip := plugins.RequireUserAccount(ctx, pc, Name); skip {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin_starlists not enabled",
+			SkippedReason: reason,
 			List:          []Starlist{},
 			Languages:     in.languages,
 		}, nil
@@ -136,21 +160,7 @@ func (p *starlistsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 		}, nil
 	}
 
-	nav := pickNavigator(pc, login, in)
-	if nav == nil {
-		// The GraphQL client is absent (test harnesses with no API
-		// dep). Skip cleanly and record a retryable error so the
-		// engine surfaces the degraded path on Result.Errors.
-		pc.Data.AppendError(xerrors.NewRetryableError(
-			fmt.Errorf("starlists: graphql client not available"),
-		))
-		return &Result{
-			Skipped:       true,
-			SkippedReason: "graphql client not available",
-			List:          []Starlist{},
-			Languages:     in.languages,
-		}, nil
-	}
+	nav := p.navigator(pc, login, in)
 
 	url := fmt.Sprintf("https://github.com/stars/%s/lists", login)
 	list, err := nav.FetchLists(ctx, url)
@@ -163,11 +173,18 @@ func (p *starlistsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 	}
 
 	for i := range list {
-		list[i].Repositories = limitRepositories(list[i].Repositories, in.limitRepositories, in.skipPrivate)
+		repos := list[i].Repositories
+		if in.shuffle {
+			// Upstream shuffles the whole list before the limit, so each
+			// run can show different repositories.
+			repos = slices.Clone(repos)
+			p.shuffle(len(repos), func(left, right int) { repos[left], repos[right] = repos[right], repos[left] })
+		}
+		list[i].Repositories = limitRepositories(repos, in.limitRepositories, in.hidePrivate)
 	}
 
 	if in.languages {
-		analyzeLanguages(ctx, pc, list, nav)
+		analyzeLanguages(ctx, pc, list, nav, in.excludePrivate)
 	}
 
 	// Stable sort by name for deterministic output.
@@ -182,15 +199,11 @@ func (p *starlistsPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (a
 }
 
 // analyzeLanguages drills into each starlist via Navigator.FetchRepos
-// and joins the resulting repo names against base.Computed.RepositoryList
-// to compute per-list language byte totals. Repos that aren't in
-// Computed.RepositoryList contribute nothing (the GraphQL fetch for
-// arbitrary external repos is out of scope for M4 — see contract §4.4).
-func analyzeLanguages(ctx context.Context, pc *plugins.PluginContext, list []Starlist, nav Navigator) {
-	repoIndex := map[string][]plugins.LanguageStat{}
-	for _, r := range resolveRepositories(ctx, pc) {
-		repoIndex[strings.ToLower(r.NameWithOwner)] = r.Languages
-	}
+// and counts its repositories by primary language, as upstream does:
+// each language's Size is how many of the list's repositories use it.
+// With excludePrivate (repositories_private: exclude), private
+// repositories are not counted.
+func analyzeLanguages(ctx context.Context, pc *plugins.PluginContext, list []Starlist, nav Navigator, excludePrivate bool) {
 	for i := range list {
 		select {
 		case <-ctx.Done():
@@ -206,18 +219,19 @@ func analyzeLanguages(ctx context.Context, pc *plugins.PluginContext, list []Sta
 
 		totals := map[string]*plugins.LanguageStat{}
 		for _, repo := range repos {
-			for _, lang := range repoIndex[strings.ToLower(repo)] {
-				if lang.Name == "" {
-					continue
-				}
-				agg, ok := totals[lang.Name]
-				if !ok {
-					agg = &plugins.LanguageStat{Name: lang.Name, Color: lang.Color}
-					totals[lang.Name] = agg
-				}
-				agg.Size += lang.Size
-				agg.Count++
+			if repo.Language == "" || (excludePrivate && repo.IsPrivate) {
+				continue
 			}
+			agg, ok := totals[repo.Language]
+			if !ok {
+				agg = &plugins.LanguageStat{Name: repo.Language}
+				totals[repo.Language] = agg
+			}
+			if agg.Color == "" {
+				agg.Color = repo.Color
+			}
+			agg.Size++
+			agg.Count++
 		}
 		// Convert to slice, sorted by Size desc, name asc.
 		stats := make([]plugins.LanguageStat, 0, len(totals))
@@ -241,17 +255,16 @@ func analyzeLanguages(ctx context.Context, pc *plugins.PluginContext, list []Sta
 	}
 }
 
-// limitRepositories drops private repos when skipPrivate is set
-// (repositories_skip_private, #656) then truncates to limit. limit <= 0
-// means "unlimited" (see parseInputs). Returns nil when nothing
-// survives so the partial omits the `<div class="repositories">`
-// wrapper entirely.
-func limitRepositories(repos []Repository, limit int, skipPrivate bool) []Repository {
+// limitRepositories drops private repos when hidePrivate is set then
+// truncates to limit, so 0 keeps none, as upstream. Returns nil when
+// nothing survives so the partial omits the
+// `<div class="repositories">` wrapper entirely.
+func limitRepositories(repos []Repository, limit int, hidePrivate bool) []Repository {
 	if len(repos) == 0 {
 		return nil
 	}
 	out := repos
-	if skipPrivate {
+	if hidePrivate {
 		out = out[:0:0]
 		for _, r := range repos {
 			if r.IsPrivate {
@@ -260,8 +273,8 @@ func limitRepositories(repos []Repository, limit int, skipPrivate bool) []Reposi
 			out = append(out, r)
 		}
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if len(out) > max(limit, 0) {
+		out = out[:max(limit, 0)]
 	}
 	if len(out) == 0 {
 		return nil
@@ -269,73 +282,42 @@ func limitRepositories(repos []Repository, limit int, skipPrivate bool) []Reposi
 	return out
 }
 
-// pickNavigator returns the test-injected Navigator if present.
-// Otherwise it constructs a graphqlNavigator on top of pc.GraphQL;
-// nil when pc.GraphQL is unset (test harnesses without GraphQL
-// wiring).
-func pickNavigator(pc *plugins.PluginContext, login string, in starlistsInputs) Navigator {
-	if pc != nil && pc.Inputs != nil {
-		if v, ok := pc.Inputs[NavigatorKey]; ok {
-			if n, ok := v.(Navigator); ok {
-				return n
-			}
-		}
+// graphqlNavigatorFor constructs a graphqlNavigator on top of
+// pc.GraphQL.
+func graphqlNavigatorFor(pc *plugins.PluginContext, login string, in starlistsInputs) Navigator {
+	// Shuffling picks from a whole page of repositories, as upstream
+	// does from the first page of a list; 100 is GitHub's largest page.
+	// A whole page is also fetched when private repositories are
+	// dropped before the limit, and for language analysis, which
+	// upstream runs over every repository in a list.
+	itemsFirst := in.limitRepositories
+	if in.shuffle || in.hidePrivate || in.languages {
+		itemsFirst = 100
 	}
-	if pc == nil || pc.GraphQL == nil {
-		return nil
-	}
-	listsFirst := in.limit
-	if listsFirst <= 0 {
-		listsFirst = 10
-	}
-	// GitHub's GraphQL caps `first` at 100; keep items capped at 50 to
-	// stay well inside the per-query node budget. Items rarely exceed
-	// that in real starlists.
-	return NewGraphQLNavigator(pc.GraphQL, login, listsFirst, 50)
-}
-
-// resolveRepositories reads the per-node accumulator via the shared
-// dataprovider (#603), falling back to pc.Data.Computed.RepositoryList
-// for unit tests that build PluginContext by hand without wiring a
-// Provider.
-//
-// In repository-template mode (Account == AccountRepository) the
-// Provider returns the synthesized single-element list wrapping the
-// target repo (see dataprovider.synthesizeRepoResult), so callers can
-// dispatch through Provider in both modes without a special case.
-func resolveRepositories(ctx context.Context, pc *plugins.PluginContext) []plugins.Repository {
-	if pc == nil {
-		return nil
-	}
-	if pc.Provider != nil {
-		if repos, err := pc.Provider.Repositories(ctx); err == nil && repos != nil {
-			return repos
-		}
-	}
-	if pc.Data != nil {
-		return pc.Data.Computed.RepositoryList
-	}
-	return nil
+	return NewGraphQLNavigator(pc.GraphQL, login, in.limit, itemsFirst, in.hidePrivate)
 }
 
 func parseInputs(in map[string]any) starlistsInputs {
 	out := starlistsInputs{
-		limit:             4,
-		limitRepositories: 2,
+		limit:             pluginutil.DefaultInt("plugin_starlists_limit"),
+		limitRepositories: pluginutil.DefaultInt("plugin_starlists_limit_repositories"),
 		languages:         false,
+		shuffle:           true,
 	}
 	if v, ok := pluginutil.ReadInt(in, "plugin_starlists_limit"); ok {
 		out.limit = v
 	}
-	// plugin_starlists_limit_repositories has no "zero: disable" in
-	// metadata.yml, so 0 means "unlimited" — matching the sibling
-	// plugin_starlists_limit handling below (in.limit > 0 guard).
 	if v, ok := pluginutil.ReadInt(in, "plugin_starlists_limit_repositories"); ok {
 		out.limitRepositories = v
 	}
 	if v, ok := in["plugin_starlists_languages"]; ok {
 		out.languages = pluginutil.Truthy(v)
 	}
-	out.skipPrivate = pluginutil.Truthy(in["repositories_skip_private"])
+	if v, ok := in["plugin_starlists_shuffle_repositories"]; ok {
+		out.shuffle = pluginutil.Truthy(v)
+	}
+	out.hidePrivate = pluginutil.HidePrivate(in)
+	mode, err := pluginutil.ReadPrivateMode(in)
+	out.excludePrivate = err == nil && mode == pluginutil.PrivateExclude
 	return out
 }

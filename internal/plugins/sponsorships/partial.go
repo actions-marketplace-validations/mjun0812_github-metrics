@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/mjun0812/github-metrics/internal/locale"
+	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/render/fontmetrics"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
@@ -34,9 +37,6 @@ const heartOcticon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16
 // a "sponsorships" box (goal-text count line + sponsor avatar grid). The
 // partial reports its consumed pixel height (#409 Phase B2).
 func Partial(ctx context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil {
-		return "", 0, nil
-	}
 	raw, ok := pc.Data.GetPlugin(Name)
 	if !ok || raw == nil {
 		return "", 0, nil
@@ -59,7 +59,7 @@ func Partial(ctx context.Context, pc *templates.PartialContext) (string, int, er
 	for _, section := range sections {
 		switch section {
 		case sectionAmount:
-			m, h := renderAmountSection(r, user, y)
+			m, h := renderAmountSection(r, user, plugins.TimezoneOf(pc.Data), plugins.DateTimeLocaleOf(pc.Data), y)
 			body.WriteString(m)
 			y += h
 		case sectionSponsorships:
@@ -89,8 +89,9 @@ const (
 )
 
 // renderAmountSection renders the "amount" branch: a heart image and the
-// bold total-spend sentence flowed to its right, inside a grey box.
-func renderAmountSection(r *Result, user string, top float64) (string, float64) {
+// bold total-spend sentence flowed to its right, inside a grey box. The
+// start date is shown in location, formatted in dateLocale (config_locale_datetime).
+func renderAmountSection(r *Result, user string, location *time.Location, dateLocale locale.DateTime, top float64) (string, float64) {
 	image := r.Image
 	if image == "" {
 		image = amountImageURL
@@ -102,7 +103,7 @@ func renderAmountSection(r *Result, user string, top float64) (string, float64) 
 
 	date := ""
 	if r.Started != nil {
-		date = r.Started.Format("January 2, 2006")
+		date = dateLocale.Long(r.Started.In(location))
 	}
 	words := amountWords(user, formatUSD(r.Amount), date)
 	flow, flowH := flowRich(words, textX, boxTop+shipPadY, textW)
@@ -313,22 +314,12 @@ func avatarURL(login string) string {
 	return "https://github.com/" + login + ".png?size=64"
 }
 
-// userLogin returns the rendered user's login, preferring the shared
-// dataprovider (#603) over the legacy pc.Data.User fallback (kept for
-// unit tests that build PartialContext by hand without wiring a
-// Provider). Falls back to "this user" when neither source carries a
+// userLogin returns the rendered user's login from the shared
+// dataprovider (#603). Falls back to "this user" when it has no
 // non-empty Login.
 func userLogin(ctx context.Context, pc *templates.PartialContext) string {
-	if pc == nil {
-		return "this user"
-	}
-	if pc.Provider != nil {
-		if u, err := pc.Provider.User(ctx); err == nil && u != nil && u.Login != "" {
-			return u.Login
-		}
-	}
-	if pc.Data != nil && pc.Data.User != nil && pc.Data.User.Login != "" {
-		return pc.Data.User.Login
+	if u, err := pc.Provider.User(ctx); err == nil && u != nil && u.Login != "" {
+		return u.Login
 	}
 	return "this user"
 }

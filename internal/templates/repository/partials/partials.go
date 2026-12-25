@@ -11,27 +11,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/mjun0812/github-metrics/internal/format"
 	"github.com/mjun0812/github-metrics/internal/render/fontmetrics"
 	"github.com/mjun0812/github-metrics/internal/templates"
 	"github.com/mjun0812/github-metrics/internal/templates/chrome"
 )
-
-// nowFunc is the time source used by BaseHeader's "Created <N> ago"
-// relative-age field. Tests swap it via SetNow to keep the rendered
-// age deterministic.
-var nowFunc = time.Now
-
-// SetNow overrides the BaseHeader clock for tests and returns a restore
-// function. Not safe for concurrent use across parallel tests sharing
-// the clock.
-func SetNow(now func() time.Time) func() {
-	prev := nowFunc
-	nowFunc = now
-	return func() { nowFunc = prev }
-}
 
 // Native-SVG repository header geometry. Mirrors the classic user
 // header (internal/plugins/header/render.go) but the title band carries
@@ -62,14 +47,14 @@ const (
 // is nil so the dispatch path stays nil-safe. Mirrors the classic user
 // header's native-SVG layout (#409 Phase C prerequisite; #464).
 func BaseHeader(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil || pc.Data.Repo == nil {
+	if pc.Data.Repo == nil {
 		return "", 0, nil
 	}
 	r := pc.Data.Repo
 
 	// Left column: Created / Deployed / disk usage.
 	left := chrome.NewSVGColumn(0, chrome.CardWidth/2, repoHdrTitleBottom)
-	if age := format.RelativeAge(r.CreatedAt, nowFunc()); age != "" {
+	if age := format.RelativeAge(r.CreatedAt, pc.Now()); age != "" {
 		left.Field(":octicon-clock:", "Created "+age)
 	}
 	left.Field(":octicon-rocket:", fmt.Sprintf("Deployed %d time%s",
@@ -145,7 +130,7 @@ const (
 // branch badges as a native-SVG row (#409 Phase C). Returns "" / 0 when
 // data.Repo is nil or no badge field is set.
 func Introduction(_ context.Context, pc *templates.PartialContext) (string, int, error) {
-	if pc == nil || pc.Data == nil || pc.Data.Repo == nil {
+	if pc.Data.Repo == nil {
 		return "", 0, nil
 	}
 	r := pc.Data.Repo

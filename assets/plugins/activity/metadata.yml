@@ -25,7 +25,7 @@ inputs:
     type: number
     default: 5
     min: 1
-    max: 1000
+    max: 300
 
   plugin_activity_load:
     description: |
@@ -33,7 +33,7 @@ inputs:
     type: number
     default: 300
     min: 100
-    max: 1000
+    max: 300
 
   plugin_activity_days:
     description: |
@@ -49,13 +49,20 @@ inputs:
       Events visibility
 
       Can be used to toggle private activity visibility when using a token with `repo` scope
+      - `all`: public and private events
+      - `public`: public events only
+      - `private`: private events only
+
+      Only applies with [`repositories_private: show`](core.md#repositories_private); otherwise private events are always dropped
     type: string
     default: all
     values:
       - public
+      - private
       - all
 
   plugin_activity_timestamps:
+    warning: not implemented
     description: |
       Events timestamps
     type: boolean
@@ -65,10 +72,8 @@ inputs:
     description: |
       Skipped repositories
     type: array
-    format:
-      - newline-separated
-      - comma-separated
-    default: ""
+    format: comma-separated
+    default: null
     example: my-repo-1, my-repo-2, owner/repo-3, ...
     inherits: repositories_skipped
 
@@ -76,10 +81,10 @@ inputs:
     description: |
       Ignored users
 
-      Can be used to ignore bots activity
+      Drops commit comments by an ignored user, issue and issue comment events on an issue an ignored user opened, pull request, review and review comment events on a pull request an ignored user opened, member events adding an ignored user, and pushes whose commits all have an ignored email. Other events are kept.
     type: array
     format: comma-separated
-    default: ""
+    default: null
     example: user1, user2, ...
     inherits: users_ignored
 

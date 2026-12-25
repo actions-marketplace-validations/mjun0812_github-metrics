@@ -83,22 +83,11 @@ type rawTraffic struct {
 // per contract §12; failures are classified into rate-limited /
 // forbidden / failed buckets and surfaced via AppendError.
 func (p *trafficPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, error) {
-	if pc == nil || pc.Data == nil {
-		return nil, nil
-	}
-	hideEmpty := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_traffic_hide_empty", true)
+	hideEmpty := pluginutil.ReadBoolDefault(pc.Inputs, "plugin_traffic_hide_empty")
 	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+Name) {
 		return &Result{
 			Skipped:       true,
-			SkippedReason: "plugin disabled",
-			Views:         map[string]TrafficView{},
-			HideEmpty:     hideEmpty,
-		}, nil
-	}
-	if pc.REST == nil {
-		return &Result{
-			Skipped:       true,
-			SkippedReason: "REST client unavailable",
+			SkippedReason: plugins.SkipReasonDisabled,
 			Views:         map[string]TrafficView{},
 			HideEmpty:     hideEmpty,
 		}, nil
@@ -123,9 +112,10 @@ func (p *trafficPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any
 	}
 
 	skipped := pluginutil.ReadSkippedRepos(pc.Inputs, "plugin_traffic_skipped")
-	repos := slices.DeleteFunc(slices.Clone(resolveRepositories(ctx, pc)), func(r plugins.Repository) bool {
-		return pluginutil.RepoInSet(r.NameWithOwner, skipped)
-	})
+	repos := slices.DeleteFunc(slices.Clone(resolveRepositories(ctx, pc)), skipped.HasRepository)
+	// A private repository's views count toward Total either way but get
+	// their own row only when repositories_private is show.
+	hidePrivate := pluginutil.HidePrivate(pc.Inputs)
 	views := make(map[string]TrafficView, len(repos))
 	var total TrafficView
 	var mu sync.Mutex
@@ -151,8 +141,11 @@ func (p *trafficPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any
 	for _, repo := range repos {
 		repo := repo
 		g.Go(func() error {
-			path := fmt.Sprintf("/repos/%s/traffic/views", urlPath(repo.NameWithOwner))
-			body, resp, err := pc.REST.Get(gctx, path, nil)
+			repoPath := "/repos/" + urlPath(repo.NameWithOwner)
+			if repo.Hidden != nil {
+				repoPath = repo.Hidden.RESTPath()
+			}
+			body, resp, err := pc.REST.Get(gctx, repoPath+"/traffic/views", nil)
 			if err != nil {
 				// Transport error or rate-limit retry exhaustion.
 				// Use errors.As to detect *httpx.RateLimitedError (set by the
@@ -190,7 +183,9 @@ func (p *trafficPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any
 				return nil //nolint:nilerr // intentional: decode failure → drop one repo
 			}
 			mu.Lock()
-			views[repo.NameWithOwner] = TrafficView(raw)
+			if !hidePrivate || !repo.IsPrivate() {
+				views[repo.NameWithOwner] = TrafficView(raw)
+			}
 			total.Count += raw.Count
 			total.Uniques += raw.Uniques
 			mu.Unlock()
@@ -230,25 +225,16 @@ func urlPath(nameWithOwner string) string {
 }
 
 // resolveRepositories reads the per-node accumulator via the shared
-// dataprovider (#603), falling back to pc.Data.Computed.RepositoryList
-// for unit tests that build PluginContext by hand without wiring a
-// Provider. Returns nil when neither source carries any entries.
+// dataprovider (#603); nil when the fetch fails.
 //
 // In repository-template mode (Account == AccountRepository) the
 // Provider returns the synthesized single-element list wrapping the
 // target repo (see dataprovider.synthesizeRepoResult), so callers can
 // dispatch through Provider in both modes without a special case.
 func resolveRepositories(ctx context.Context, pc *plugins.PluginContext) []plugins.Repository {
-	if pc == nil {
+	repos, err := pc.Provider.Repositories(ctx)
+	if err != nil {
 		return nil
 	}
-	if pc.Provider != nil {
-		if repos, err := pc.Provider.Repositories(ctx); err == nil && repos != nil {
-			return repos
-		}
-	}
-	if pc.Data != nil {
-		return pc.Data.Computed.RepositoryList
-	}
-	return nil
+	return repos
 }

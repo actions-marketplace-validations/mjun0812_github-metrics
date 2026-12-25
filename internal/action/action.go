@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,8 +22,12 @@ import (
 	"github.com/mjun0812/github-metrics/internal/engine"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
 	"github.com/mjun0812/github-metrics/internal/httpx"
+	"github.com/mjun0812/github-metrics/internal/metadata"
 	"github.com/mjun0812/github-metrics/internal/plugins"
+	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 	"github.com/mjun0812/github-metrics/internal/render"
+	"github.com/mjun0812/github-metrics/internal/sourcecode"
+	"github.com/mjun0812/github-metrics/internal/wasmplugin"
 )
 
 // Invocation is the resolved per-run state Run hands off to the engine
@@ -31,19 +38,22 @@ type Invocation struct {
 	Token             config.Token
 	Template          string
 	Login             string
-	Format            string // "svg" / "png" / "jpeg" / "json"
+	Format            string // "svg" / "png" / "jpeg" / "json" / "yaml" / "markdown"
 	Dryrun            bool
 	OutputAction      string
 	OutputCondition   string
 	OutputFilename    string
 	OutputDir         string
-	PerPlugin         bool // true when in per-plugin SVG output mode
+	PerPlugin         bool   // true when in per-plugin SVG output mode
+	MarkdownPath      string // per-plugin markdown mode: where the markdown file is written
+	MarkdownTemplate  string // text of the `markdown` template file; empty renders the default document
+	MarkdownCache     string // combined markdown mode: directory, relative to the markdown file, of the SVGs it embeds
 	UseMockedData     bool
 	NoticeReleases    bool
 	RepoOwner         string
 	RepoName          string
 	RunID             string // GITHUB_RUN_ID; used by pull-request* head branch naming
-	Branch            string // committer_branch; empty = default
+	Branch            string // committer_branch, else the workflow's branch (GITHUB_REF); empty = default
 	CommitterMessage  string
 	CommitterAuthor   string
 	CommitterEmail    string
@@ -69,20 +79,19 @@ type Invocation struct {
 //     before any GitHub API call.
 //  4. engine.Compute (wrapped in RetryPolicy).
 //  5. Write output to OutputDir/OutputFilename (or stdout when
-//     --filename -).
+//     --filename -); --dryrun skips the file but keeps stdout.
 //  6. Committer.Run (commit / pull-request*) unless --dryrun.
 //  7. SetOutput metrics_url + metrics_sha to $GITHUB_OUTPUT (no-op
 //     outside the GitHub Actions runner).
 func Run(ctx context.Context, args []string) error {
 	cwd, _ := os.Getwd()
-	// Stdout is left nil so the unified pipeline routes the startup
-	// banner to os.Stderr (the safe default — it never collides with
-	// `--filename -`, which streams rendered bytes to stdout). Tests
-	// inject their own opts.Stdout when they need to capture banner
-	// output for assertions.
+	// The startup banner goes to stderr, so it never collides with
+	// `--filename -`, which streams rendered bytes to stdout.
 	return runWith(ctx, runOptions{
 		Args:       args,
 		Env:        os.Environ(),
+		Stderr:     os.Stderr,
+		BuildDeps:  defaultBuildDeps,
 		EventPath:  os.Getenv("GITHUB_EVENT_PATH"),
 		OutputDir:  defaultOutputDir(cwd),
 		WorkingDir: cwd,
@@ -91,17 +100,15 @@ func Run(ctx context.Context, args []string) error {
 
 // runOptions captures everything Run touches in the real world so tests
 // can inject deterministic values. Run fills these from os.Environ /
-// os.Stdout / etc; tests construct them explicitly.
+// os.Stderr / etc; tests construct them explicitly.
 type runOptions struct {
 	Env        []string
-	Stdout     io.Writer
-	Stderr     io.Writer // test seam: when non-nil, banner is written here instead of os.Stderr.
+	Stderr     io.Writer // where the startup banner is written
 	EventPath  string
 	OutputDir  string
 	WorkingDir string
 	Args       []string                                                        // CLI flag args; nil when no CLI invocation
-	Flags      *CLIFlags                                                       // test seam: when non-nil, skips ParseFlags(opts.Args)
-	BuildDeps  func(ctx context.Context, inv *Invocation) (engine.Deps, error) // optional override for tests
+	BuildDeps  func(ctx context.Context, inv *Invocation) (engine.Deps, error) // builds the engine's dependencies
 }
 
 func runWith(ctx context.Context, opts runOptions) error {
@@ -113,14 +120,10 @@ func runWith(ctx context.Context, opts runOptions) error {
 		}
 	}
 
-	// 2. Parse CLI flags (or use the test-injected ones).
-	cf := opts.Flags
-	if cf == nil {
-		parsed, err := ParseFlags(opts.Args)
-		if err != nil {
-			return fmt.Errorf("action: cli flags: %w", err)
-		}
-		cf = parsed
+	// 2. Parse CLI flags.
+	cf, err := ParseFlags(opts.Args)
+	if err != nil {
+		return fmt.Errorf("action: cli flags: %w", err)
 	}
 
 	// 3. Assemble inputs with source attribution.
@@ -134,6 +137,20 @@ func runWith(ctx context.Context, opts runOptions) error {
 	inv, ierr := newInvocation(inputs, env, opts.OutputDir)
 	if ierr != nil {
 		return ierr
+	}
+	if inv.Format == "markdown" {
+		tmpl, terr := loadMarkdownTemplate(inputs, opts.WorkingDir)
+		if terr != nil {
+			return terr
+		}
+		inv.MarkdownTemplate = tmpl
+		if !inv.PerPlugin {
+			cache, cerr := readMarkdownCache(inputs)
+			if cerr != nil {
+				return cerr
+			}
+			inv.MarkdownCache = cache
+		}
 	}
 
 	// 4b. Source attribution for the GITHUB_TOKEN fallback path.
@@ -185,12 +202,7 @@ func runWith(ctx context.Context, opts runOptions) error {
 	emitBanner(opts, inv, inputs)
 
 	// 8. Build engine deps (real or mocked).
-	var deps engine.Deps
-	if opts.BuildDeps != nil {
-		deps, err = opts.BuildDeps(ctx, inv)
-	} else {
-		deps, err = defaultBuildDeps(ctx, inv)
-	}
+	deps, err := opts.BuildDeps(ctx, inv)
 	if err != nil {
 		return fmt.Errorf("action: build deps: %w", err)
 	}
@@ -217,41 +229,43 @@ func runWith(ctx context.Context, opts runOptions) error {
 		}
 	}
 
+	// 10. Account: an empty user input is the token owner, or the
+	// repository owner, as upstream.
+	if lerr := resolveLogin(ctx, inv, deps.REST); lerr != nil {
+		return lerr
+	}
+
 	// Banner already emitted at step 7b above.
 
 	// 11. Notice — best-effort newer-version hint.
-	if inv.NoticeReleases && deps.REST != nil {
+	if inv.NoticeReleases && !inv.UseMockedData {
 		if msg := CheckLatestRelease(ctx, deps.REST, "mjun0812/github-metrics", engine.Version()); msg != "" {
 			slog.Info(msg)
 		}
 	}
 
 	// 12. Compute + write output.
+	// plugins_errors_fatal (default no): when enabled, a plugin error
+	// aborts the run; otherwise the errors are surfaced on the result and
+	// logged as warnings while rendering continues.
+	errorsFatal := pluginutil.ReadBoolDefault(inv.Inputs, "plugins_errors_fatal")
+
 	if inv.PerPlugin {
-		if perr := runPerPluginDispatch(ctx, inv, deps); perr != nil {
+		if perr := runPerPluginDispatch(ctx, inv, deps, errorsFatal); perr != nil {
 			return fmt.Errorf("action: per-plugin dispatch: %w", perr)
 		}
 		return nil
 	}
 
-	// plugins_errors_fatal (default no): when enabled, a plugin error
-	// aborts the run; otherwise the errors are surfaced on the result and
-	// logged as warnings while rendering continues.
-	errorsFatal := boolInput(inv.Inputs, "plugins_errors_fatal", false)
+	if inv.Format == "markdown" {
+		return runCombinedMarkdown(ctx, inv, deps, errorsFatal)
+	}
 
 	var res *engine.Result
-	cerr := inv.RetryPolicy.Do(ctx, func() error {
-		var e error
-		res, e = engine.Compute(ctx, engine.Request{
-			Login:    inv.Login,
-			Repo:     stringInput(inv.Inputs, "repo", ""),
-			Account:  accountForTemplate(inv.Template),
-			Template: inv.Template,
-			Format:   inv.Format,
-			Inputs:   inv.Inputs,
-			Die:      errorsFatal,
-		}, deps)
-		return e
+	cerr := generateWithRetries(ctx, inv.RetryPolicy, func(ctx context.Context) error {
+		var computeErr error
+		res, computeErr = engine.Compute(ctx, engineRequest(inv, errorsFatal), deps)
+		return computeErr
 	})
 	if cerr != nil {
 		return fmt.Errorf("action: engine.Compute: %w", cerr)
@@ -259,25 +273,13 @@ func runWith(ctx context.Context, opts runOptions) error {
 	if res == nil {
 		return errors.New("action: engine.Compute returned nil result")
 	}
-	// Non-fatal plugin errors (plugins_errors_fatal: no) reach here on the
-	// result; log each so a degraded card is not silently shipped.
-	for _, perr := range res.Errors {
-		slog.Warn("plugin error (render continued)", "err", perr)
-	}
+	logPluginErrors(res.Errors)
 
 	// 13. Write output. ResolveOutputWriter handles both file targets and
-	// the "-" stdout sentinel.
-	target := targetOutputPath(inv)
-	w, closeFn, oerr := ResolveOutputWriter(target, inv.Format)
-	if oerr != nil {
-		return fmt.Errorf("action: write output: %w", oerr)
-	}
-	if _, werr := w.Write(res.Output); werr != nil {
-		_ = closeFn()
-		return fmt.Errorf("action: write output: %w", werr)
-	}
-	if cerr := closeFn(); cerr != nil {
-		return fmt.Errorf("action: write output: %w", cerr)
+	// the "-" stdout sentinel. Dryrun writes no file, matching upstream;
+	// the "-" stdout stream is still emitted so a dry run can be previewed.
+	if err := writeOutput(inv, res.Output); err != nil {
+		return err
 	}
 
 	// 14. metrics_sha output (SVG only: it is the SVG render hash, which has
@@ -293,38 +295,57 @@ func runWith(ctx context.Context, opts runOptions) error {
 	}
 
 	// 15. Committer — only when not dryrun and output_action != none.
+	return runCommitter(ctx, inv, deps, res.Output, nil)
+}
+
+// runCommitter commits body, and files beside it, unless the run is a
+// dry run or output_action is none.
+func runCommitter(ctx context.Context, inv *Invocation, deps engine.Deps, body []byte, files []CommitFile) error {
 	if !inv.Dryrun && inv.OutputAction != "none" {
-		committer, nerr := NewCommitter(deps.REST, inv, res.Output)
+		committer, nerr := NewCommitter(deps.REST, inv, body)
 		if nerr != nil {
 			return fmt.Errorf("action: committer init: %w", nerr)
 		}
-		if cerr := committer.Run(ctx); cerr != nil {
-			// FR-016: committer failure does not block the workflow.
-			slog.Warn("committer failed (action continues)", "err", cerr)
+		committer.Files = files
+		if len(files) > 0 {
+			// Inner retries off: the branch update is a write, and the
+			// committer's RetryPolicy owns its retries.
+			gql, gerr := githubapi.NewGraphQL(inv.Token, inv.GitHubAPIGraphQL, httpx.Options{DisableRetries: true})
+			if gerr != nil {
+				return fmt.Errorf("action: committer init: %w", gerr)
+			}
+			committer.GraphQL = gql
 		}
+		cerr := committer.Run(ctx)
+		// Written even when the committer fails, so a pull request whose
+		// auto-merge failed is still reported.
 		if committer.MetricsURL != "" {
 			if oerr := SetOutput("metrics_url", committer.MetricsURL); oerr != nil {
 				slog.Warn("metrics_url output write failed", "err", oerr)
 			}
+		}
+		if cerr != nil {
+			// A committer failure fails the action, as upstream.
+			return fmt.Errorf("action: %w", cerr)
 		}
 	}
 
 	return nil
 }
 
-// emitBanner writes the startup banner to opts.Stderr (preferred test
-// seam) / opts.Stdout (legacy test seam) / os.Stderr (production).
-// Extracted from runWith so the early-exit paths and the post-deps
-// path can share the same destination logic.
+func generateWithRetries(ctx context.Context, policy RetryPolicy, compute func(context.Context) error) error {
+	ctx, counts := githubapi.WithRequestCounts(ctx)
+	defer func() {
+		rest, graphql := counts.Totals()
+		slog.Info("GitHub API requests", "total", rest+graphql, "rest", rest, "graphql", graphql)
+	}()
+	return policy.Do(ctx, func() error { return compute(ctx) })
+}
+
+// emitBanner writes the startup banner to opts.Stderr. Extracted from
+// runWith so the early-exit paths and the post-deps path share it.
 func emitBanner(opts runOptions, inv *Invocation, inputs map[string]any) {
-	bannerOut := io.Writer(os.Stderr)
-	switch {
-	case opts.Stderr != nil:
-		bannerOut = opts.Stderr
-	case opts.Stdout != nil:
-		bannerOut = opts.Stdout
-	}
-	PrintBanner(bannerOut, BannerInfo{
+	PrintBanner(opts.Stderr, BannerInfo{
 		Version:     engine.Version(),
 		Template:    inv.Template,
 		Plugins:     sortedTruthyPluginGates(inputs),
@@ -332,15 +353,6 @@ func emitBanner(opts runOptions, inv *Invocation, inputs map[string]any) {
 		GoVersion:   runtime.Version(),
 		OSArch:      runtime.GOOS + "/" + runtime.GOARCH,
 	})
-}
-
-// runCLIWith is a test-only seam that drives runWith with a pre-built
-// CLIFlags. The unified pipeline normally constructs the flags via
-// ParseFlags(opts.Args); tests skip that step so they can pin
-// invocation shape directly without spelling out CLI arg strings.
-func runCLIWith(ctx context.Context, cf *CLIFlags, opts runOptions) error {
-	opts.Flags = cf
-	return runWith(ctx, opts)
 }
 
 // assembleInputs merges the three input layers — env (INPUT_<UPPER> +
@@ -385,16 +397,28 @@ func assembleInputs(cf *CLIFlags, env map[string]string) (map[string]any, map[st
 		}
 	}
 
-	// Layer 2: --config YAML overlay (beats env, loses to CLI flag).
+	// Layer 2: YAML overlay from --config, else from the `config` input
+	// (beats env, loses to CLI flag). The `config` input's file must lie
+	// in the workspace and cannot set workflowOnlyInputs.
+	var fileInputs map[string]any
 	if cf.Config != "" {
-		ycfg, yerr := LoadYAMLConfig(cf.Config)
-		if yerr != nil {
-			return nil, nil, yerr
+		loaded, err := LoadYAMLConfig(cf.Config)
+		if err != nil {
+			return nil, nil, err
 		}
-		for k, v := range ycfg {
-			inputs[k] = v
-			sources[k] = "config"
+		fileInputs = loaded
+	} else if path, _ := inputs["config"].(string); path != "" {
+		loaded, err := loadWorkspaceConfig(workspaceDir(env), path)
+		if err != nil {
+			return nil, nil, err
 		}
+		dropWorkflowOnlyInputs(loaded, inputs, slog.Default())
+		warnConfigConflicts(loaded, inputs, sources, slog.Default())
+		fileInputs = loaded
+	}
+	for k, v := range fileInputs {
+		inputs[k] = v
+		sources[k] = "config"
 	}
 
 	// Layer 3: CLI flag overrides (highest priority).
@@ -403,7 +427,99 @@ func assembleInputs(cf *CLIFlags, env map[string]string) (map[string]any, map[st
 		sources[k] = "flag"
 	}
 
+	metadata.WarnInputs(inputs, metadata.Inputs(), slog.Default())
+	if err := CheckInputTypes(inputs, sources, metadata.Inputs()); err != nil {
+		return nil, nil, fmt.Errorf("action: %w", err)
+	}
+
+	// Declared defaults for every input still unset, as the runner
+	// supplies them from action.yml.
+	for k, v := range inputDefaults() {
+		if _, ok := inputs[k]; !ok {
+			inputs[k] = v
+			sources[k] = "default"
+		}
+	}
+
+	ClampNumberInputs(inputs, metadata.Inputs(), slog.Default())
+	if err := RestrictValueInputs(inputs, sources, metadata.Inputs(), slog.Default()); err != nil {
+		return nil, nil, fmt.Errorf("action: %w", err)
+	}
+
 	return inputs, sources, nil
+}
+
+// workflowOnlyInputs are the inputs, besides every token, that the
+// file the `config` input names cannot set: where the token is sent,
+// where output is written, the switch that keeps a run from writing
+// anything, the WASM plugin modules that run, and whether they may
+// reach the network or read private repository data.
+var workflowOnlyInputs = []string{"github_api_rest", "github_api_graphql", "dryrun", "filename", "output_dir", "markdown_cache", wasmplugin.InputKey, wasmplugin.NetworkInputKey, wasmplugin.PrivateInputKey}
+
+// dropWorkflowOnlyInputs removes from fileInputs, with a warning, each
+// token input (declared, or an undeclared input such as a WASM plugin's
+// plugin_<slug>_token whose name ends in _token) and each of
+// workflowOnlyInputs, so a file in the checkout
+// cannot redirect a token, choose where output is written or lift the
+// workflow's dryrun. It also removes an output_action other than none
+// when the workflow sets output_action: none, which is not its default,
+// so the file cannot turn on a push the workflow turned off.
+func dropWorkflowOnlyInputs(fileInputs, inputs map[string]any, logger *slog.Logger) {
+	decl := metadata.Inputs()
+	for _, key := range slices.Sorted(maps.Keys(fileInputs)) {
+		declared, known := decl[key]
+		token := declared.Type == "token" || (!known && strings.HasSuffix(key, "_token"))
+		if token || slices.Contains(workflowOnlyInputs, key) {
+			delete(fileInputs, key)
+			logger.Warn("input cannot be set in the config file; set it in the workflow instead", "input", key)
+		}
+	}
+	if fileAction, ok := fileInputs["output_action"]; ok && isOutputActionNone(inputs["output_action"]) && !isOutputActionNone(fileAction) {
+		delete(fileInputs, "output_action")
+		logger.Warn("input cannot be changed by the config file while the workflow sets it to none", "input", "output_action")
+	}
+}
+
+// isOutputActionNone reports whether value is the output_action none.
+func isOutputActionNone(value any) bool {
+	text, ok := value.(string)
+	return ok && strings.EqualFold(strings.TrimSpace(text), "none")
+}
+
+// workspaceDir is the directory the `config` input's path is read
+// under: GITHUB_WORKSPACE, else the working directory.
+func workspaceDir(env map[string]string) string {
+	if dir := env["GITHUB_WORKSPACE"]; dir != "" {
+		return dir
+	}
+	return "."
+}
+
+// warnConfigConflicts logs a warning for each input that the file the
+// `config` input names and the workflow both set, to different values;
+// the file's value is used. An env value that equals the input's
+// action.yml default is taken as the runner's, not the workflow's, so
+// it never warns; a key from INPUTS JSON was always set on purpose.
+// The values stay out of the log, as an input may be a token.
+func warnConfigConflicts(fileInputs, inputs map[string]any, sources map[string]string, logger *slog.Logger) {
+	decl := metadata.Inputs()
+	keys := slices.Sorted(maps.Keys(fileInputs))
+	for _, key := range keys {
+		source := sources[key]
+		if source != "env" && source != "inputs_json" {
+			continue
+		}
+		in := decl[key]
+		envValue := inputs[key]
+		if source == "env" && metadata.SameValue(in, envValue, metadata.ActionDefault(key, in)) {
+			continue
+		}
+		if metadata.SameValue(in, envValue, fileInputs[key]) {
+			continue
+		}
+		logger.Warn("input set both in the workflow and in the config file; the config file's value is used",
+			"input", key)
+	}
 }
 
 // logResolvedSources emits a single slog.Debug record whose attrs name
@@ -426,50 +542,121 @@ func logResolvedSources(sources map[string]string) {
 	slog.Debug("inputs resolved", attrs...)
 }
 
-// runPerPluginDispatch runs ComputePerPlugin and writes one SVG file per
-// plugin into inv.OutputDir. Plugin-local failures (PerPluginResult.Error != nil)
+// runPerPluginDispatch runs ComputePerPlugin (ComputeMarkdownBundle for
+// markdown output) under inv.RetryPolicy, as the combined path does for
+// Compute, and writes one SVG file per plugin into inv.OutputDir, plus
+// the markdown file at inv.MarkdownPath (none under dryrun). Plugin-local failures (PerPluginResult.Error != nil)
 // log a warning and skip that plugin's file but do not abort the others.
-func runPerPluginDispatch(ctx context.Context, inv *Invocation, deps engine.Deps) error {
-	results, err := engine.ComputePerPlugin(ctx, engine.Request{
-		Login:    inv.Login,
-		Repo:     stringInput(inv.Inputs, "repo", ""),
-		Account:  accountForTemplate(inv.Template),
-		Template: inv.Template,
-		Format:   inv.Format,
-		Inputs:   inv.Inputs,
-	}, deps)
+func runPerPluginDispatch(ctx context.Context, inv *Invocation, deps engine.Deps, errorsFatal bool) error {
+	req := engineRequest(inv, errorsFatal)
+	var results []*engine.PerPluginResult
+	var markdownDoc []byte
+	var pluginErrs []error
+	err := generateWithRetries(ctx, inv.RetryPolicy, func(ctx context.Context) error {
+		var computeErr error
+		if inv.Format != "markdown" {
+			results, pluginErrs, computeErr = engine.ComputePerPlugin(ctx, req, deps)
+			return computeErr
+		}
+		svgDir, dirErr := markdownSVGDir(inv.MarkdownPath, inv.OutputDir)
+		if dirErr != nil {
+			return dirErr
+		}
+		var bundle *engine.MarkdownBundle
+		bundle, pluginErrs, computeErr = engine.ComputeMarkdownBundle(ctx, req, deps, svgDir)
+		if bundle != nil {
+			results, markdownDoc = bundle.SVGs, bundle.Markdown
+		}
+		return computeErr
+	})
 	if err != nil {
 		return err
 	}
+	logPluginErrors(pluginErrs)
 
-	if mkErr := os.MkdirAll(inv.OutputDir, 0o755); mkErr != nil { //nolint:gosec
+	if inv.Dryrun {
+		slog.Info("dryrun: per-plugin output files not written", "dir", inv.OutputDir)
+	} else if mkErr := os.MkdirAll(inv.OutputDir, 0o755); mkErr != nil { //nolint:gosec
 		return fmt.Errorf("mkdir -p %s: %w", inv.OutputDir, mkErr)
 	}
 
 	for _, pr := range results {
-		if pr.Error != nil {
-			slog.Warn("per-plugin render failed; skipping file",
-				"plugin", pr.Plugin, "err", pr.Error)
-			continue
+		writePerPluginSVG(inv, pr)
+	}
+	if markdownDoc != nil && !inv.Dryrun {
+		writer, closeFn, oerr := ResolveOutputWriter(inv.MarkdownPath, inv.Format)
+		if oerr != nil {
+			return fmt.Errorf("action: write markdown: %w", oerr)
 		}
-		if len(pr.Output) == 0 {
-			slog.Warn("per-plugin render produced empty output; skipping file",
-				"plugin", pr.Plugin)
-			continue
+		_, werr := writer.Write(markdownDoc)
+		if cerr := closeFn(); werr == nil {
+			werr = cerr
 		}
-		// Defense in depth: refuse to write a per-plugin file whose slug
-		// could escape OutputDir. Plugin slugs coming from the in-process
-		// registry are already safe; this guards against any future caller
-		// that supplies a slug from an untrusted source.
-		if !isValidPluginSlug(pr.Plugin) {
-			slog.Warn("per-plugin slug rejected as unsafe; skipping file",
-				"plugin", pr.Plugin)
-			continue
+		if werr != nil {
+			return fmt.Errorf("action: write markdown %s: %w", inv.MarkdownPath, werr)
 		}
-		path := filepath.Join(inv.OutputDir, pr.Plugin+".svg")
-		if werr := os.WriteFile(path, pr.Output, 0o600); werr != nil {
-			slog.Warn("per-plugin write failed", "plugin", pr.Plugin, "path", path, "err", werr)
-		}
+	}
+	return nil
+}
+
+// writePerPluginSVG writes one per-plugin SVG into inv.OutputDir (none
+// under dryrun). A plugin-local failure (pr.Error != nil) or an empty
+// render logs a warning and skips the file.
+func writePerPluginSVG(inv *Invocation, pr *engine.PerPluginResult) {
+	if pr.Error != nil {
+		slog.Warn("per-plugin render failed; skipping file",
+			"plugin", pr.Plugin, "err", pr.Error)
+		return
+	}
+	if len(pr.Output) == 0 {
+		slog.Warn("per-plugin render produced empty output; skipping file",
+			"plugin", pr.Plugin)
+		return
+	}
+	// Defense in depth: refuse to write a per-plugin file whose slug
+	// could escape OutputDir. Plugin slugs coming from the in-process
+	// registry are already safe; this guards against any future caller
+	// that supplies a slug from an untrusted source.
+	if !isValidPluginSlug(pr.Plugin) {
+		slog.Warn("per-plugin slug rejected as unsafe; skipping file",
+			"plugin", pr.Plugin)
+		return
+	}
+	if inv.Dryrun {
+		return
+	}
+	path := filepath.Join(inv.OutputDir, pr.Plugin+".svg")
+	if werr := os.WriteFile(path, pr.Output, 0o600); werr != nil {
+		slog.Warn("per-plugin write failed", "plugin", pr.Plugin, "path", path, "err", werr)
+	}
+}
+
+// logPluginErrors logs the non-fatal plugin errors (plugins_errors_fatal:
+// no) that reach a finished run, so a degraded card is not silently shipped.
+func logPluginErrors(errs []error) {
+	for _, perr := range errs {
+		slog.Warn("plugin error (render continued)", "err", perr)
+	}
+}
+
+// writeOutput writes the rendered body to targetOutputPath(inv). Under
+// dryrun a file target is skipped and only the "-" stdout target is written.
+func writeOutput(inv *Invocation, body []byte) error {
+	target := targetOutputPath(inv)
+	if inv.Dryrun && target != "-" {
+		slog.Info("dryrun: output file not written", "path", target)
+		return nil
+	}
+	writer, closeFn, oerr := ResolveOutputWriter(target, inv.Format)
+	if oerr != nil {
+		return fmt.Errorf("action: write output: %w", oerr)
+	}
+	if _, werr := writer.Write(body); werr != nil {
+		_ = closeFn()
+		return fmt.Errorf("action: write output: %w", werr)
+	}
+	if cerr := closeFn(); cerr != nil {
+		return fmt.Errorf("action: write output: %w", cerr)
 	}
 	return nil
 }
@@ -548,9 +735,10 @@ func accountForTemplate(template string) plugins.AccountKind {
 }
 
 func defaultOutputDir(cwd string) string {
-	// Action mode writes to /renders inside the Docker container.
-	// Falls back to the supplied working directory when /renders is
-	// absent (= running outside the container, e.g., local CLI / tests).
+	// /renders exists when a `docker run` mounts a host directory
+	// there, as the README's Docker example does. Otherwise, the Action
+	// included, output goes to the working directory, which the runner
+	// sets to the workspace for a Docker action.
 	if _, err := os.Stat("/renders"); err == nil {
 		return "/renders"
 	}
@@ -582,34 +770,40 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 	// assets/plugins/core/metadata.yml `optimize`). An explicitly empty
 	// `optimize=` is preserved so callers can still opt out of it.
 	if _, ok := inputs["optimize"]; !ok {
-		inputs["optimize"] = []string{"css", "xml"}
+		inputs["optimize"] = pluginutil.DefaultCSV("optimize")
 	}
 	// The action.yml default for `config_output` is "auto" ("use the
 	// template's default format"), and the Actions runner forwards
 	// defaults as INPUT_CONFIG_OUTPUT=auto. Every adopted template
 	// defaults to SVG, so resolve it here before the format reaches
 	// filename resolution and template.CheckFormat.
-	format := stringInput(inputs, "config_output", "svg")
+	format := pluginutil.ReadStringDefault(inputs, "config_output")
 	if format == "auto" {
 		format = "svg"
 	}
 	inv := &Invocation{
 		Inputs:           inputs,
-		Template:         stringInput(inputs, "template", "classic"),
+		Template:         pluginutil.ReadStringDefault(inputs, "template"),
 		Login:            stringInput(inputs, "user", ""),
 		Format:           format,
-		Dryrun:           boolInput(inputs, "dryrun", false),
-		OutputAction:     stringInput(inputs, "output_action", "commit"),
-		OutputCondition:  stringInput(inputs, "output_condition", "always"),
-		UseMockedData:    boolInput(inputs, "use_mocked_data", false),
-		NoticeReleases:   boolInput(inputs, "notice_releases", true),
+		Dryrun:           pluginutil.ReadBoolDefault(inputs, "dryrun"),
+		OutputAction:     pluginutil.ReadStringDefault(inputs, "output_action"),
+		OutputCondition:  pluginutil.ReadStringDefault(inputs, "output_condition"),
+		UseMockedData:    pluginutil.ReadBoolDefault(inputs, "use_mocked_data"),
+		NoticeReleases:   pluginutil.ReadBoolDefault(inputs, "notice_releases"),
 		Branch:           stringInput(inputs, "committer_branch", ""),
-		CommitterMessage: stringInput(inputs, "committer_message", "Auto-generated metrics for run #${run}"),
-		CommitterAuthor:  stringInput(inputs, "committer_author", "metrics[bot]"),
-		CommitterEmail:   stringInput(inputs, "committer_email", "metrics@noreply.localhost"),
-		GitHubAPIRest:    stringInput(inputs, "github_api_rest", githubapi.DefaultRESTBaseURL),
-		GitHubAPIGraphQL: stringInput(inputs, "github_api_graphql", "https://api.github.com/graphql"),
+		CommitterMessage: pluginutil.ReadStringDefault(inputs, "committer_message"),
+		CommitterAuthor:  pluginutil.ReadStringDefault(inputs, "committer_author"),
+		CommitterEmail:   pluginutil.ReadStringDefault(inputs, "committer_email"),
+		GitHubAPIRest:    pluginutil.ReadStringDefault(inputs, "github_api_rest"),
+		GitHubAPIGraphQL: pluginutil.ReadStringDefault(inputs, "github_api_graphql"),
 		OutputDir:        outputDir,
+	}
+	if inv.UseMockedData {
+		// These operations bypass the GitHub API clients.
+		inputs["extras.metrics.run.git"] = false
+		inputs["extras.metrics.run.puppeteer.scrapping"] = false
+		inv.OutputAction = "none"
 	}
 	// Token resolution chain (#647):
 	//
@@ -634,16 +828,16 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 	}
 	inv.Token = config.NewToken(tokenRaw)
 	inv.RetryPolicy = RetryPolicy{
-		Retries: intInput(inputs, "retries", DefaultRetries),
-		Delay:   durationSecInput(inputs, "retries_delay", DefaultRetryDelay),
+		Retries: pluginutil.ReadIntDefault(inputs, "retries"),
+		Delay:   pluginutil.ReadDurationDefault(inputs, "retries_delay"),
 	}
 	inv.OutputRetryPolicy = RetryPolicy{
-		Retries: intInput(inputs, "retries_output_action", DefaultOutputRetries),
-		Delay:   durationSecInput(inputs, "retries_delay_output_action", DefaultOutputRetryDelay),
+		Retries: pluginutil.ReadIntDefault(inputs, "retries_output_action"),
+		Delay:   pluginutil.ReadDurationDefault(inputs, "retries_delay_output_action"),
 	}
 
 	// Resolve filename wildcard.
-	rawFilename := stringInput(inputs, "filename", "github-metrics.*")
+	rawFilename := pluginutil.ReadStringDefault(inputs, "filename")
 	resolved, ferr := WildcardFilename(rawFilename, inv.Format)
 	if ferr != nil {
 		return nil, fmt.Errorf("action: filename: %w", ferr)
@@ -654,22 +848,26 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 	// Combined mode is triggered by:
 	//   1. explicit `combined: yes` input, OR
 	//   2. an explicit non-default filename (i.e. the user passed --filename foo.svg), OR
-	//   3. stdout mode (filename == "-").
+	//   3. stdout mode (filename == "-"), OR
+	//   4. a data output (json / yaml), which is one document.
 	// Everything else defaults to per-plugin mode.
-	filenameIsDefault := rawFilename == "github-metrics.*" || rawFilename == ""
-	combined := boolInput(inputs, "combined", false) ||
-		(!filenameIsDefault && inv.OutputFilename != "") ||
-		inv.OutputFilename == "-"
+	//
+	// Markdown output keeps per-plugin mode under an explicit filename:
+	// the filename names the markdown file, and the per-plugin SVGs it
+	// embeds still go to output_dir.
+	filenameIsDefault := rawFilename == pluginutil.DefaultString("filename")
+	filenameForcesCombined := !filenameIsDefault && inv.OutputFilename != "" && inv.Format != "markdown"
+	combined := pluginutil.ReadBoolDefault(inputs, "combined") ||
+		filenameForcesCombined ||
+		inv.OutputFilename == "-" ||
+		inv.Format == "json" || inv.Format == "yaml"
 	inv.PerPlugin = !combined
 
 	// Resolve per-plugin output directory.
 	if inv.PerPlugin {
-		perPluginDir := stringInput(inputs, "output_dir", "")
-		if perPluginDir != "" {
-			inv.OutputDir = perPluginDir
-		} else if inv.OutputDir == "" || inv.OutputDir == "." {
-			// Default per-plugin output directory.
-			inv.OutputDir = "./metrics-renders"
+		inv.OutputDir = pluginutil.ReadStringDefault(inputs, "output_dir")
+		if inv.Format == "markdown" {
+			inv.MarkdownPath = markdownPath(inv.OutputFilename, filenameIsDefault, outputDir, inv.OutputDir)
 		}
 	}
 
@@ -684,6 +882,12 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 		}
 	}
 	inv.RunID = env["GITHUB_RUN_ID"]
+	// committer_branch defaults to the branch the workflow runs on, as
+	// upstream's github.context.ref; any other ref (a tag or pull
+	// request) leaves it to the repository's default branch.
+	if branch, ok := strings.CutPrefix(env["GITHUB_REF"], "refs/heads/"); ok && inv.Branch == "" {
+		inv.Branch = branch
+	}
 
 	// Expand committer_message placeholders: ${filename} resolves to the
 	// rendered output filename (upstream parity), ${run} to the workflow
@@ -692,16 +896,8 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 	// commits would carry literal ${filename} / ${run}.
 	inv.CommitterMessage = expandCommitterMessage(inv.CommitterMessage, inv.OutputFilename, inv.RunID)
 
-	// Login fallback: GITHUB_ACTOR (set by the GitHub Actions runner).
-	// In local CLI invocations the env var is typically absent, so the
-	// fallback no-ops and the missing-user error below fires as before.
-	if inv.Login == "" {
-		inv.Login = env["GITHUB_ACTOR"]
-	}
-
-	if inv.Login == "" {
-		return nil, errors.New("action: input 'user' (or GITHUB_ACTOR fallback) is required")
-	}
+	// An empty user is resolved once the REST client exists
+	// (resolveLogin).
 
 	// Per-plugin mode is incompatible with the committer (the committer is
 	// single-file by construction). Fail fast so users do not silently lose
@@ -715,7 +911,361 @@ func newInvocation(inputs map[string]any, env map[string]string, outputDir strin
 	return inv, nil
 }
 
+// markdownPath is where per-plugin markdown mode writes the markdown
+// file: inside perPluginDir under the default filename, else filename
+// itself, relative to baseDir (the combined-mode output directory).
+func markdownPath(filename string, filenameIsDefault bool, baseDir, perPluginDir string) string {
+	if filenameIsDefault {
+		return filepath.Join(perPluginDir, filename)
+	}
+	if filepath.IsAbs(filename) {
+		return filename
+	}
+	return filepath.Join(baseDir, filename)
+}
+
+// markdownSVGDir is the per-plugin SVG directory relative to the
+// directory of the markdown file, with forward slashes, each segment
+// URL-escaped, and a trailing "/" (or "" when they are the same
+// directory), for `<img src>`.
+func markdownSVGDir(mdPath, svgDir string) (string, error) {
+	mdAbs, err := filepath.Abs(filepath.Dir(mdPath))
+	if err != nil {
+		return "", fmt.Errorf("markdown file directory: %w", err)
+	}
+	svgAbs, err := filepath.Abs(svgDir)
+	if err != nil {
+		return "", fmt.Errorf("output_dir: %w", err)
+	}
+	rel, err := filepath.Rel(mdAbs, svgAbs)
+	if err != nil {
+		return "", fmt.Errorf("output_dir relative to the markdown file: %w", err)
+	}
+	if rel == "." {
+		return "", nil
+	}
+	return relativeURLDir(filepath.ToSlash(rel)), nil
+}
+
+// relativeURLDir is the relative URL of the directory rel, a relative
+// path with forward slashes: each segment URL-escaped, with a trailing
+// "/". A first segment holding ":", which a URL would read as a scheme,
+// gets a "./" prefix.
+func relativeURLDir(rel string) string {
+	escaped := escapeSegments(rel) + "/"
+	if first, _, _ := strings.Cut(rel, "/"); strings.Contains(first, ":") {
+		escaped = "./" + escaped
+	}
+	return escaped
+}
+
+// readMarkdownCache reads the `markdown_cache` input: the directory,
+// relative to the markdown file, that combined markdown mode writes and
+// commits the embedded SVGs to. It must stay inside the repository, so
+// an absolute path or one leaving the markdown file's directory is
+// refused, as is one through a ".git" directory.
+func readMarkdownCache(inputs map[string]any) (string, error) {
+	raw := pluginutil.ReadStringDefault(inputs, "markdown_cache")
+	cleaned := path.Clean(filepath.ToSlash(raw))
+	if raw == "" || !filepath.IsLocal(filepath.FromSlash(cleaned)) {
+		return "", &InputError{Key: "markdown_cache", Msg: fmt.Sprintf(
+			"action: input 'markdown_cache': %q must be a relative path inside the markdown file's directory", raw)}
+	}
+	for segment := range strings.SplitSeq(cleaned, "/") {
+		if strings.EqualFold(segment, ".git") {
+			return "", &InputError{Key: "markdown_cache", Msg: fmt.Sprintf(
+				"action: input 'markdown_cache': %q must not be inside a .git directory", raw)}
+		}
+	}
+	return cleaned, nil
+}
+
+// runCombinedMarkdown renders combined markdown mode: one markdown file
+// at the output filename, which embeds each plugin without a markdown
+// form as its SVG under markdown_cache. The SVGs are written beside the
+// markdown file and committed with it in one commit.
+func runCombinedMarkdown(ctx context.Context, inv *Invocation, deps engine.Deps, errorsFatal bool) error {
+	req := engineRequest(inv, errorsFatal)
+	// The `<img src>` is a URL: each segment is escaped, so a "#" or "?"
+	// in markdown_cache stays part of the path.
+	svgDir := ""
+	if inv.MarkdownCache != "." {
+		svgDir = relativeURLDir(inv.MarkdownCache)
+	}
+	var bundle *engine.MarkdownBundle
+	var pluginErrs []error
+	cerr := generateWithRetries(ctx, inv.RetryPolicy, func(ctx context.Context) error {
+		var computeErr error
+		bundle, pluginErrs, computeErr = engine.ComputeMarkdownBundle(ctx, req, deps, svgDir)
+		return computeErr
+	})
+	if cerr != nil {
+		return fmt.Errorf("action: engine.ComputeMarkdownBundle: %w", cerr)
+	}
+	if bundle == nil {
+		return errors.New("action: engine.ComputeMarkdownBundle returned nil bundle")
+	}
+	logPluginErrors(pluginErrs)
+	for _, result := range bundle.SVGs {
+		if result.Error != nil {
+			slog.Warn("plugin SVG render failed; left out of the markdown",
+				"plugin", result.Plugin, "err", result.Error)
+		}
+	}
+
+	files := markdownCacheFiles(inv, bundle)
+	if inv.OutputFilename != "-" {
+		// An SVG at the markdown path would overwrite it, and one under
+		// it would make the markdown path a directory.
+		mdPath := path.Clean(filepath.ToSlash(inv.OutputFilename))
+		for _, file := range files {
+			if file.Path == mdPath || strings.HasPrefix(file.Path, mdPath+"/") {
+				return &InputError{Key: "markdown_cache", Msg: fmt.Sprintf(
+					"action: the SVG %s embedded through markdown_cache would overwrite the markdown file %s", file.Path, inv.OutputFilename)}
+			}
+		}
+	}
+	// The SVGs go first, so a refused or failed SVG write leaves the
+	// markdown file as it was.
+	if err := writeMarkdownCache(inv, files); err != nil {
+		return err
+	}
+	if err := writeOutput(inv, bundle.Markdown); err != nil {
+		return err
+	}
+	return runCommitter(ctx, inv, deps, bundle.Markdown, files)
+}
+
+// markdownCacheFiles returns the SVGs bundle's markdown embeds, at their
+// repository paths: markdown_cache/<slug>.svg beside the markdown file.
+func markdownCacheFiles(inv *Invocation, bundle *engine.MarkdownBundle) []CommitFile {
+	outputs := make(map[string][]byte, len(bundle.SVGs))
+	for _, result := range bundle.SVGs {
+		outputs[result.Plugin] = result.Output
+	}
+	mdDir := path.Dir(filepath.ToSlash(inv.OutputFilename))
+	files := make([]CommitFile, 0, len(bundle.Embedded))
+	for _, slug := range bundle.Embedded {
+		files = append(files, CommitFile{
+			Path: path.Join(mdDir, inv.MarkdownCache, slug+".svg"),
+			Body: outputs[slug],
+		})
+	}
+	return files
+}
+
+// writeMarkdownCache writes the embedded SVGs into markdown_cache in the
+// directory the markdown file is written to (none under dryrun). The
+// markdown on stdout counts as written to the output directory. The
+// writes go through an [os.Root] at that directory, so a symlink in
+// the workspace cannot carry them outside it, and a symlink in
+// markdown_cache, or at an SVG path, is refused, so none can point a
+// write at another file inside it, such as the markdown file. A
+// markdown path that names one of the SVGs, through a symlink (even one
+// to an SVG not yet written) or a hard link, is refused too. Every
+// check runs before the first write.
+func writeMarkdownCache(inv *Invocation, files []CommitFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	if inv.Dryrun {
+		slog.Info("dryrun: markdown cache files not written", "dir", inv.MarkdownCache)
+		return nil
+	}
+	mdDir := inv.OutputDir
+	if target := targetOutputPath(inv); target != "-" {
+		mdDir = filepath.Dir(target)
+	}
+	if err := os.MkdirAll(mdDir, 0o755); err != nil { //nolint:gosec // the markdown file's directory
+		return fmt.Errorf("action: write markdown cache: %w", err)
+	}
+	root, err := os.OpenRoot(mdDir)
+	if err != nil {
+		return fmt.Errorf("action: write markdown cache: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	cacheDir := filepath.FromSlash(inv.MarkdownCache)
+	if err := refuseSymlinks(root, mdDir, cacheDir); err != nil {
+		return err
+	}
+	locals := make([]string, 0, len(files))
+	for _, file := range files {
+		local := filepath.Join(cacheDir, path.Base(file.Path))
+		if err := refuseSymlinks(root, mdDir, local); err != nil {
+			return err
+		}
+		locals = append(locals, local)
+	}
+	if err := refuseMarkdownOnSVG(targetOutputPath(inv), root, mdDir, locals); err != nil {
+		return err
+	}
+	if err := root.MkdirAll(cacheDir, 0o755); err != nil { //nolint:gosec // the cache directory beside the markdown file
+		return fmt.Errorf("action: write markdown cache %s: %w", filepath.Join(mdDir, cacheDir), err)
+	}
+	for idx, file := range files {
+		if err := root.WriteFile(locals[idx], file.Body, 0o600); err != nil {
+			return fmt.Errorf("action: write markdown cache %s: %w", filepath.Join(mdDir, locals[idx]), err)
+		}
+	}
+	return nil
+}
+
+// refuseMarkdownOnSVG reports an InputError when the markdown path
+// target names one of the SVG paths locals, under root (opened at
+// mdDir): the same existing file, through a symlink or a hard link, or
+// a dangling symlink that would create one of them.
+func refuseMarkdownOnSVG(target string, root *os.Root, mdDir string, locals []string) error {
+	if target == "-" {
+		return nil
+	}
+	refuse := func(local string) error {
+		return &InputError{Key: "markdown_cache", Msg: fmt.Sprintf(
+			"action: the markdown file %s is the same file as the SVG %s embedded through markdown_cache",
+			target, filepath.Join(mdDir, local))}
+	}
+	if mdInfo, err := os.Stat(target); err == nil {
+		for _, local := range locals {
+			if svgInfo, statErr := root.Stat(local); statErr == nil && os.SameFile(mdInfo, svgInfo) {
+				return refuse(local)
+			}
+		}
+		return nil
+	}
+	dangling, ok := danglingLinkTarget(target)
+	if !ok {
+		return nil
+	}
+	for _, local := range locals {
+		if dangling == resolvedPath(filepath.Join(mdDir, local)) {
+			return refuse(local)
+		}
+	}
+	return nil
+}
+
+// maxLinkHops is the most symlinks danglingLinkTarget follows: Linux's
+// limit for one path, past which opening it fails instead of creating
+// its target.
+const maxLinkHops = 40
+
+// danglingLinkTarget returns, resolved, the missing path the symlink
+// chain at name ends in, which writing name would create. ok is false
+// when name is not a symlink or its chain does not end in a missing
+// path within maxLinkHops symlinks.
+func danglingLinkTarget(name string) (string, bool) {
+	current := name
+	// One more look than there are hops, at the path the last hop
+	// reaches.
+	for range maxLinkHops + 1 {
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return resolvedPath(current), current != name
+		}
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return "", false
+		}
+		link, err := os.Readlink(current)
+		if err != nil {
+			return "", false
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(current), link)
+		}
+		current = link
+	}
+	return "", false
+}
+
+// resolvedPath is name made absolute with the symlinks of its deepest
+// existing ancestor resolved, so two spellings of one path, existing or
+// not, compare equal.
+func resolvedPath(name string) string {
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return filepath.Clean(name)
+	}
+	rest := ""
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil {
+			return filepath.Join(resolved, rest)
+		}
+		if filepath.Dir(dir) == dir {
+			return abs
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
+}
+
+// refuseSymlinks reports an error when any existing component of rel,
+// under root (opened at dir), is a symlink.
+func refuseSymlinks(root *os.Root, dir, rel string) error {
+	if rel == "." {
+		return nil
+	}
+	prefix := ""
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, part)
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("action: write markdown cache %s: %w", filepath.Join(dir, prefix), err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("action: write markdown cache: %s is a symlink; refusing to write through it",
+				filepath.Join(dir, prefix))
+		}
+	}
+	return nil
+}
+
+// engineRequest is the engine request of inv.
+func engineRequest(inv *Invocation, errorsFatal bool) engine.Request {
+	return engine.Request{
+		Login:    inv.Login,
+		Repo:     stringInput(inv.Inputs, "repo", ""),
+		Account:  accountForTemplate(inv.Template),
+		Template: inv.Template,
+		Format:   inv.Format,
+		Inputs:   inv.Inputs,
+		Die:      errorsFatal,
+
+		MarkdownTemplate: inv.MarkdownTemplate,
+	}
+}
+
+// loadMarkdownTemplate reads the `markdown` input's template file,
+// relative to workingDir. A missing file under the default name renders
+// the default document; a missing file the user named is an error, as
+// is a remote URL, which this port does not fetch.
+func loadMarkdownTemplate(inputs map[string]any, workingDir string) (string, error) {
+	name := pluginutil.ReadStringDefault(inputs, "markdown")
+	if name == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(name, "http://") || strings.HasPrefix(name, "https://") {
+		return "", &InputError{Key: "markdown", Msg: "action: input 'markdown': remote markdown templates are not supported; use a path in the repository"}
+	}
+	path := name
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(workingDir, path)
+	}
+	body, err := os.ReadFile(path) //nolint:gosec // user-chosen template path
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && name == pluginutil.DefaultString("markdown") {
+			slog.Debug("markdown template not found; rendering the default document", "path", path)
+			return "", nil
+		}
+		return "", &InputError{Key: "markdown", Msg: fmt.Sprintf("action: input 'markdown': %v", err)}
+	}
+	return string(body), nil
+}
+
 func defaultBuildDeps(_ context.Context, inv *Invocation) (engine.Deps, error) {
+	if inv.UseMockedData {
+		return engine.MockedDeps(), nil
+	}
 	// REST keeps the inner retryablehttp loop off: the action-level
 	// RetryPolicy owns retries there, and the committer issues
 	// non-idempotent writes (duplicate commits on a 5xx after a
@@ -728,9 +1278,9 @@ func defaultBuildDeps(_ context.Context, inv *Invocation) (engine.Deps, error) {
 	if err != nil {
 		return engine.Deps{}, fmt.Errorf("new REST: %w", err)
 	}
-	// GraphQL keeps the inner retries on: every operation is a
-	// read-only query (no mutations exist in internal/githubapi/
-	// queries), so retrying is always safe, and httpx's rate-limit
+	// GraphQL keeps the inner retries on: every operation through this
+	// client is a read-only query (the committer builds its own client
+	// for its updateRefs mutation), so retrying is always safe, and httpx's rate-limit
 	// aware backoff honors Retry-After — bursts of contributionsCollection
 	// requests routinely trip GitHub's secondary rate limit for
 	// ~30-60s, which would otherwise blank the affected cards.
@@ -742,31 +1292,12 @@ func defaultBuildDeps(_ context.Context, inv *Invocation) (engine.Deps, error) {
 	if err != nil {
 		return engine.Deps{}, fmt.Errorf("new GraphQL: %w", err)
 	}
-	// Render: FakeRenderer in mocked mode, real browser otherwise. The
-	// real browser is now only needed for the SVG -> PNG/JPEG resize
-	// pipeline (engine.dispatch.go); topics and starlists no longer
-	// depend on a browser. We let engine.Compute lazily allocate the
-	// browser when an image format is requested (engine.Deps.Render
-	// nil is the documented "lazy allocate" signal).
-	var renderer render.Renderer
-	if inv.UseMockedData {
-		renderer = render.NewFakeRenderer()
-	}
-
-	// HTTPClient feeds the render pipeline's image-inline stage, which
-	// fetches avatar / icon URLs (public CDN, no auth) and embeds them
-	// as base64 data URIs so the SVG renders on GitHub and offline. Left
-	// nil under mocked data so hermetic test runs never touch the
-	// network; the stage is then skipped.
-	var imgClient *httpx.Client
-	if !inv.UseMockedData {
-		imgClient = httpx.New(httpx.Options{})
-	}
 	return engine.Deps{
-		REST:       rest,
-		GraphQL:    gql,
-		Render:     renderer,
-		HTTPClient: imgClient,
+		REST:         rest,
+		GraphQL:      gql,
+		HTTPClient:   httpx.New(httpx.Options{}),
+		Now:          time.Now,
+		HistoryClone: sourcecode.HistoryClone,
 	}, nil
 }
 
@@ -807,47 +1338,6 @@ func stringInput(in map[string]any, key, def string) string {
 	default:
 		return fmt.Sprintf("%v", x)
 	}
-}
-
-func boolInput(in map[string]any, key string, def bool) bool {
-	v, ok := in[key]
-	if !ok {
-		return def
-	}
-	return isTruthy(v)
-}
-
-func intInput(in map[string]any, key string, def int) int {
-	v, ok := in[key]
-	if !ok {
-		return def
-	}
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case string:
-		var n int
-		if _, err := fmt.Sscanf(x, "%d", &n); err == nil {
-			return n
-		}
-	}
-	return def
-}
-
-// durationSecInput reads an integer input declared in seconds
-// (action.yml: `retries_delay` — "Delay between each retry (in
-// seconds)") and converts it to a time.Duration.
-func durationSecInput(in map[string]any, key string, def time.Duration) time.Duration {
-	v, ok := in[key]
-	if !ok {
-		return def
-	}
-	secs := intInput(map[string]any{key: v}, key, int(def/time.Second))
-	return time.Duration(secs) * time.Second
 }
 
 // expandCommitterMessage substitutes the committer_message

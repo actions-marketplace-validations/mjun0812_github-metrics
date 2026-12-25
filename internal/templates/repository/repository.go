@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/mjun0812/github-metrics/assets"
@@ -73,12 +74,22 @@ func newRepositoryTemplate() (*repositoryTemplate, error) {
 	if uErr := json.Unmarshal(rawPartials, &partialNames); uErr != nil {
 		return nil, fmt.Errorf("repository: parse partials/_.json: %w", uErr)
 	}
+	for _, name := range projectPartials {
+		if !slices.Contains(partialNames, name) {
+			partialNames = append(partialNames, name)
+		}
+	}
 	return &repositoryTemplate{
 		fsys:     sub,
 		meta:     &meta,
 		partials: partialNames,
 	}, nil
 }
+
+// projectPartials are the plugin partials of this project's own
+// plugins, which upstream's partials/_.json, copied as is by
+// scripts/sync-assets.sh, cannot list. They render after its entries.
+var projectPartials = []string{"effort", "releases"}
 
 func (t *repositoryTemplate) Name() string                          { return Name }
 func (t *repositoryTemplate) Metadata() *templates.TemplateMetadata { return t.meta }
@@ -115,9 +126,6 @@ func (t *repositoryTemplate) Check(inputs map[string]any, account, format string
 // template inherits them automatically once their packages are imported
 // via `cmd/metrics-action/plugins.go`.
 func (t *repositoryTemplate) Run(ctx context.Context, pc *templates.PartialContext) (string, error) {
-	if pc == nil {
-		return "", fmt.Errorf("repository: nil PartialContext")
-	}
 	classicFS, err := fs.Sub(assets.FS(), "templates/classic")
 	if err != nil {
 		return "", fmt.Errorf("repository: locate classic fs: %w", err)
@@ -148,7 +156,7 @@ func (t *repositoryTemplate) Run(ctx context.Context, pc *templates.PartialConte
 		if !partialEnabledByBase(name, baseSections) {
 			continue
 		}
-		if pluginPartialName(name) && !pluginEnabled(pc, name) {
+		if pluginPartialName(name) && (!pluginEnabled(pc, name) || templates.IsExternal(pc, name)) {
 			continue
 		}
 		fn, ok := lookupPartial(name)
@@ -161,6 +169,10 @@ func (t *repositoryTemplate) Run(ctx context.Context, pc *templates.PartialConte
 		}
 		sections = append(sections, chrome.StackedSection{Markup: frag, Height: h})
 	}
+
+	// External plugins (WASM plugins) render their own sections, after
+	// the registered plugins; one replaces the partial of its name.
+	sections = append(sections, chrome.ExternalSections(ctx, pc)...)
 
 	if footer, h := chrome.MetadataFooter(pc, baseSections, chrome.FooterOpts{}); footer != "" {
 		sections = append(sections, chrome.StackedSection{Markup: footer, Height: h})
@@ -219,10 +231,7 @@ func pluginPartialName(name string) bool {
 // result (when present) must not be Skipped. Mirrors the classic
 // dispatcher's gate so a plain `base` run renders only the chrome.
 func pluginEnabled(pc *templates.PartialContext, slug string) bool {
-	if pc == nil || pc.Inputs == nil {
-		return false
-	}
-	if slug == "languages" && pc.Data != nil && pc.Data.RepoRef() != nil {
+	if slug == "languages" && pc.Data.RepoRef() != nil {
 		raw, present := pc.Data.GetPlugin(slug)
 		if !present || raw == nil {
 			return false
@@ -233,9 +242,6 @@ func pluginEnabled(pc *templates.PartialContext, slug string) bool {
 		return true
 	}
 	if !chrome.TruthyInput(pc.Inputs, "plugin_"+slug) {
-		return false
-	}
-	if pc.Data == nil {
 		return false
 	}
 	raw, present := pc.Data.GetPlugin(slug)

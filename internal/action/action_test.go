@@ -2,6 +2,7 @@ package action
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/engine"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
@@ -66,15 +68,24 @@ func pickGraphQLResponse(reqBody string) string {
 }
 
 // fakeREST mocks the GitHub REST surface action.Run needs:
-// HEAD / for token scopes, GET /rate_limit for quota, and the
-// arbitrary committer paths the commit-mode integration touches.
+// HEAD / for token scopes, GET /rate_limit for quota, GET /user for the
+// token owner, and the arbitrary committer paths the commit-mode
+// integration touches.
 type fakeREST struct {
-	mu        sync.Mutex
-	rateBody  string
-	scopes    string
-	contents  map[string]string // path → body (for GET /contents/...)
-	branches  map[string]bool   // existing branches (path → exists)
-	putBodies map[string][]byte // captured PUT bodies (for assertions)
+	mu       sync.Mutex
+	rateBody string
+	scopes   string
+	// userLogin is the token owner GET /user returns; empty answers
+	// 403, as for the workflow's GITHUB_TOKEN, unless userBody is set,
+	// which is answered as given with userStatus (200 when zero).
+	// userCalls counts them.
+	userLogin  string
+	userBody   string
+	userStatus int
+	userCalls  int
+	contents   map[string]string // path → body (for GET /contents/...)
+	branches   map[string]bool   // existing branches (path → exists)
+	putBodies  map[string][]byte // captured PUT bodies (for assertions)
 }
 
 func newFakeREST() *fakeREST {
@@ -98,6 +109,15 @@ func (m *fakeREST) RoundTrip(req *http.Request) (*http.Response, error) {
 		return mkRespAction(req, http.StatusOK, h, "{}"), nil
 	case path == "/rate_limit":
 		return mkRespAction(req, http.StatusOK, nil, m.rateBody), nil
+	case path == "/user":
+		m.userCalls++
+		if m.userBody != "" {
+			return mkRespAction(req, cmp.Or(m.userStatus, http.StatusOK), nil, m.userBody), nil
+		}
+		if m.userLogin == "" {
+			return mkRespAction(req, http.StatusForbidden, nil, `{"message":"Resource not accessible by integration"}`), nil
+		}
+		return mkRespAction(req, http.StatusOK, nil, `{"login":"`+m.userLogin+`"}`), nil
 	case strings.HasPrefix(path, "/repos/") && strings.Contains(path, "/git/refs/heads/"):
 		if m.branches[path] {
 			return mkRespAction(req, http.StatusOK, nil, `{"ref":"refs/heads/main"}`), nil
@@ -113,7 +133,7 @@ func (m *fakeREST) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.Method == http.MethodPut {
 			body, _ := io.ReadAll(req.Body)
 			m.putBodies[path] = body
-			return mkRespAction(req, http.StatusCreated, nil, `{"content":{"sha":"deadbeef"}}`), nil
+			return mkRespAction(req, http.StatusCreated, nil, `{"content":{"sha":"deadbeef","html_url":"https://github.com/o/r/blob/main/github-metrics.svg"}}`), nil
 		}
 	}
 	return mkRespAction(req, http.StatusNotFound, nil, `{}`), nil
@@ -144,26 +164,28 @@ func buildTestDeps(t *testing.T, rest *fakeREST) func(context.Context, *Invocati
 			httpx.Options{Transport: rest, DisableRetries: true},
 		)
 		if err != nil {
-			return engine.Deps{}, err
+			return engine.Deps{Now: time.Now}, err
 		}
 		gqlClient, err := githubapi.NewGraphQL(
 			inv.Token, "http://mock.localhost/graphql",
 			httpx.Options{Transport: &fakeGraphQL{}, DisableRetries: true},
 		)
 		if err != nil {
-			return engine.Deps{}, err
+			return engine.Deps{Now: time.Now}, err
 		}
 		return engine.Deps{
-			REST:    restClient,
-			GraphQL: gqlClient,
-			Render:  render.NewFakeRenderer(),
+			REST:       restClient,
+			GraphQL:    gqlClient,
+			HTTPClient: httpx.NewOffline(),
+			Render:     render.NewFakeRenderer(),
+			Now:        time.Now,
 		}, nil
 	}
 }
 
 // TestRun_Dryrun_NoCommitterCall — happy path with dryrun=yes:
-// engine.Compute runs, output file is written, but no PUT /contents
-// hits the REST mock.
+// engine.Compute runs, but no output file is written and no PUT
+// /contents hits the REST mock.
 func TestRun_Dryrun_NoCommitterCall(t *testing.T) {
 	// Disabled t.Parallel: each test exclusively sets GITHUB_OUTPUT via t.Setenv,
 	// which the testing package documents as parallel-unsafe.
@@ -171,7 +193,7 @@ func TestRun_Dryrun_NoCommitterCall(t *testing.T) {
 	outDir := t.TempDir()
 	t.Setenv("GITHUB_OUTPUT", filepath.Join(outDir, "github_output"))
 
-	var stdout bytes.Buffer
+	var stderr bytes.Buffer
 	err := runWith(context.Background(), runOptions{
 		Env: []string{
 			"GITHUB_REPOSITORY=mjun0812/test-repo",
@@ -187,7 +209,7 @@ func TestRun_Dryrun_NoCommitterCall(t *testing.T) {
 			// opt into combined mode explicitly.
 			"INPUT_COMBINED=yes",
 		},
-		Stdout:    &stdout,
+		Stderr:    &stderr,
 		OutputDir: outDir,
 		BuildDeps: buildTestDeps(t, rest),
 	})
@@ -195,15 +217,15 @@ func TestRun_Dryrun_NoCommitterCall(t *testing.T) {
 		t.Fatalf("runWith: %v", err)
 	}
 
-	// Banner emitted to stdout.
-	if !strings.Contains(stdout.String(), "metrics-cli — startup banner") {
-		t.Errorf("banner missing in stdout: %s", stdout.String())
+	// Banner emitted to stderr.
+	if !strings.Contains(stderr.String(), "metrics-cli — startup banner") {
+		t.Errorf("banner missing in stderr: %s", stderr.String())
 	}
 
-	// Output file written.
+	// Output file NOT written under dryrun.
 	outPath := filepath.Join(outDir, "github-metrics.svg")
-	if _, err := os.Stat(outPath); err != nil {
-		t.Errorf("expected output file at %s; err=%v", outPath, err)
+	if _, err := os.Stat(outPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dryrun wrote output file at %s; stat err=%v", outPath, err)
 	}
 
 	// Committer NOT called (no PUT /contents/... captured).
@@ -230,7 +252,6 @@ func TestRun_JSONOutput_NoMetricsSHA(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(oldDefault) })
 
-	var stdout bytes.Buffer
 	err := runWith(context.Background(), runOptions{
 		Env: []string{
 			"GITHUB_REPOSITORY=mjun0812/test-repo",
@@ -244,7 +265,7 @@ func TestRun_JSONOutput_NoMetricsSHA(t *testing.T) {
 			"INPUT_COMBINED=yes",
 			"INPUT_CONFIG_OUTPUT=json",
 		},
-		Stdout:    &stdout,
+		Stderr:    io.Discard,
 		OutputDir: outDir,
 		BuildDeps: buildTestDeps(t, rest),
 	})
@@ -274,7 +295,7 @@ func TestRun_SkipEvent(t *testing.T) {
 			"INPUT_USER=octocat",
 			"INPUT_TOKEN=ghp_mock",
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: dir,
 		EventPath: eventPath,
 	})
@@ -333,7 +354,7 @@ func TestRun_RepoTemplate_MissingRepo_FailFast(t *testing.T) {
 			"INPUT_DRYRUN=yes",
 			// INPUT_REPO deliberately omitted.
 		},
-		Stdout:    io.Discard,
+		Stderr:    io.Discard,
 		OutputDir: t.TempDir(),
 		BuildDeps: buildTestDeps(t, rest),
 	})

@@ -6,9 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mjun0812/github-metrics/internal/engine"
 	"github.com/mjun0812/github-metrics/internal/githubapi"
@@ -17,9 +20,9 @@ import (
 )
 
 // failureMatrixREST returns deterministic GitHub API failures keyed
-// per scenario. Each scenario reproduces an FR-016 case where the
-// committer fails: the Run pipeline MUST log a Warn + return nil
-// (no error bubble) so workflow exit stays 0.
+// per scenario. Each scenario reproduces a case where the committer
+// fails: the Run pipeline MUST return the error so the workflow fails,
+// as upstream.
 type failureMatrixREST struct {
 	mu   sync.Mutex
 	name string
@@ -53,7 +56,7 @@ func (f *failureMatrixREST) RoundTrip(req *http.Request) (*http.Response, error)
 	case "pr_creation_422_conflict":
 		if method == http.MethodPost && strings.HasSuffix(path, "/pulls") {
 			return mkRespFailure(req, http.StatusUnprocessableEntity, h,
-				`{"message":"A pull request already exists"}`), nil
+				`{"message":"Validation Failed"}`), nil
 		}
 	case "merge_409_conflict":
 		if strings.HasSuffix(path, "/merge") {
@@ -66,8 +69,8 @@ func (f *failureMatrixREST) RoundTrip(req *http.Request) (*http.Response, error)
 	switch {
 	case strings.HasSuffix(path, "/repos/o/r"):
 		return mkRespFailure(req, http.StatusOK, h, `{"default_branch":"main"}`), nil
-	case method == http.MethodGet && strings.Contains(path, "/git/refs/heads/"):
-		branch := strings.TrimPrefix(path, "/repos/o/r/git/refs/heads/")
+	case method == http.MethodGet && strings.Contains(path, "/git/ref/heads/"):
+		branch := strings.TrimPrefix(path, "/repos/o/r/git/ref/heads/")
 		if branch == "main" {
 			return mkRespFailure(req, http.StatusOK, h, `{"object":{"sha":"tipsha"}}`), nil
 		}
@@ -94,18 +97,19 @@ func mkRespFailure(req *http.Request, status int, h http.Header, body string) *h
 	}
 }
 
-// TestAction_OutputAction_FailureWarning_Matrix covers SC-007 前半:
-// 3 deterministic committer failures MUST each warn-and-continue
-// (Run returns nil, so the wrapping main returns exit 0).
+// TestAction_OutputAction_FailureWarning_Matrix covers 3 deterministic
+// committer failures: each MUST fail the run (Run returns the error, so
+// the wrapping main exits non-zero), as upstream.
 func TestAction_OutputAction_FailureWarning_Matrix(t *testing.T) {
 	cases := []struct {
 		name         string
 		action       string
 		wantWarnHint string
+		wantURL      bool // the pull request exists, so metrics_url names it
 	}{
-		{"commit_API_403_branch_protection", "commit", "committer failed"},
-		{"pr_creation_422_conflict", "pull-request", "committer failed"},
-		{"merge_409_conflict", "pull-request-merge", "committer failed"},
+		{"commit_API_403_branch_protection", "commit", "putContents", false},
+		{"pr_creation_422_conflict", "pull-request", "create PR", false},
+		{"merge_409_conflict", "pull-request-merge", "merge PR", true},
 	}
 
 	for _, tc := range cases {
@@ -117,6 +121,8 @@ func TestAction_OutputAction_FailureWarning_Matrix(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 			t.Cleanup(func() { slog.SetDefault(oldDefault) })
 
+			outputFile := filepath.Join(t.TempDir(), "github_output")
+			t.Setenv("GITHUB_OUTPUT", outputFile)
 			restTransport := &failureMatrixREST{name: tc.name}
 			err := runWith(context.Background(), runOptions{
 				Env: []string{
@@ -131,15 +137,16 @@ func TestAction_OutputAction_FailureWarning_Matrix(t *testing.T) {
 					// single-file mode; per-plugin mode skips commits.
 					"INPUT_COMBINED=yes",
 				},
-				Stdout:    io.Discard,
+				Stderr:    io.Discard,
 				OutputDir: t.TempDir(),
 				BuildDeps: buildFailureMatrixDeps(t, restTransport),
 			})
-			if err != nil {
-				t.Fatalf("Run must succeed (exit 0) on committer failure; got err=%v", err)
+			if err == nil || !strings.Contains(err.Error(), tc.wantWarnHint) {
+				t.Fatalf("Run err = %v, want the committer failure (%q)", err, tc.wantWarnHint)
 			}
-			if !strings.Contains(logBuf.String(), tc.wantWarnHint) {
-				t.Errorf("expected Warn log %q in slog output; got: %s", tc.wantWarnHint, logBuf.String())
+			outputs, _ := os.ReadFile(outputFile)
+			if got := strings.Contains(string(outputs), "metrics_url=https://github.com/o/r/pull/42"); got != tc.wantURL {
+				t.Errorf("metrics_url of pull request 42 written = %v, want %v; outputs:\n%s", got, tc.wantURL, outputs)
 			}
 		})
 	}
@@ -151,17 +158,19 @@ func buildFailureMatrixDeps(t *testing.T, transport http.RoundTripper) func(cont
 		restClient, err := githubapi.NewREST(inv.Token, "http://mock.localhost",
 			httpx.Options{Transport: transport, DisableRetries: true})
 		if err != nil {
-			return engine.Deps{}, err
+			return engine.Deps{Now: time.Now}, err
 		}
 		gqlClient, err := githubapi.NewGraphQL(inv.Token, "http://mock.localhost/graphql",
 			httpx.Options{Transport: &fakeGraphQL{}, DisableRetries: true})
 		if err != nil {
-			return engine.Deps{}, err
+			return engine.Deps{Now: time.Now}, err
 		}
 		return engine.Deps{
-			REST:    restClient,
-			GraphQL: gqlClient,
-			Render:  render.NewFakeRenderer(),
+			REST:       restClient,
+			GraphQL:    gqlClient,
+			HTTPClient: httpx.NewOffline(),
+			Render:     render.NewFakeRenderer(),
+			Now:        time.Now,
 		}, nil
 	}
 }

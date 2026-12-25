@@ -2,44 +2,26 @@ package repositories_test
 
 import (
 	"context"
-	"errors"
 	"flag"
-	"os"
-	"path/filepath"
+	"fmt"
+	"maps"
+	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/mjun0812/github-metrics/internal/config"
-	"github.com/mjun0812/github-metrics/internal/dataprovider"
-	xerrors "github.com/mjun0812/github-metrics/internal/errors"
-	"github.com/mjun0812/github-metrics/internal/githubapi"
-	"github.com/mjun0812/github-metrics/internal/httpx"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/repositories"
 	"github.com/mjun0812/github-metrics/internal/templates"
+	"github.com/mjun0812/github-metrics/internal/testutil/golden"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 )
 
-var updateGolden = flag.Bool("update", false, "update golden files")
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, _ := os.Getwd()
-	dir := cwd
-	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatalf("repo root not found")
-	return ""
-}
+// The -update flag is read by golden.Compare via flag.Lookup.
+var _ = flag.Bool("update", false, "update golden files")
 
 func octocatRepos() []plugins.Repository {
 	return []plugins.Repository{
@@ -59,7 +41,7 @@ func run(t *testing.T, repos []plugins.Repository, in map[string]any) *repositor
 	for k, v := range in {
 		inputs[k] = v
 	}
-	pc := &plugins.PluginContext{Inputs: inputs, Data: data}
+	pc := &plugins.PluginContext{Inputs: inputs, Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
 	out, err := repositories.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -67,56 +49,60 @@ func run(t *testing.T, repos []plugins.Repository, in map[string]any) *repositor
 	return out.(*repositories.Result)
 }
 
-// TestRun_FeaturedDescByStars asserts default sort is by Stars desc.
-func TestRun_FeaturedDescByStars(t *testing.T) {
+// TestRun_FeaturedByStars asserts the automatically listed featured
+// repositories come out most-starred first whatever
+// plugin_repositories_order holds, since that input orders sections.
+func TestRun_FeaturedByStars(t *testing.T) {
 	t.Parallel()
-	r := run(t, octocatRepos(), nil)
-	if r.Skipped {
-		t.Fatalf("unexpected Skipped: %+v", r)
-	}
-	if len(r.Featured) == 0 {
-		t.Fatal("Featured empty")
-	}
-	// gamma 200 > alpha 100 > beta 80 > epsilon 50; fork delta dropped
-	want := []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon"}
-	got := nameList(r.Featured)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Featured names = %v, want %v", got, want)
+	for name, in := range map[string]map[string]any{
+		"order unset":   {},
+		"order default": {"plugin_repositories_order": "featured, pinned, starred, random"},
+		"order pinned":  {"plugin_repositories_order": "pinned, featured"},
+		"order forks":   {"plugin_repositories_order": "forks"},
+	} {
+		r := run(t, octocatRepos(), in)
+		// gamma 200 > alpha 100 > beta 80 > epsilon 50; fork delta dropped
+		want := []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon"}
+		if got := nameList(r.Featured); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Featured names = %v, want %v", name, got, want)
+		}
 	}
 }
 
-// TestRun_FeaturedExplicitList exercises upstream's
-// `plugin_repositories_featured` semantics: a comma-separated list of
-// "owner/repo" or bare "repo" names overrides the auto-list, the output
-// order follows the input order (not the sort key), and unknown repos
-// are silently dropped.
-// TestRun_Random checks plugin_repositories_random fills Random with
-// Featured reordered by the plugin's shuffler, here one that reverses
-// it, and only when set.
+// reverseShuffle is a shuffler that reverses the order, so the Random
+// section is predictable.
+func reverseShuffle(n int, swap func(i, j int)) {
+	for i := 0; i < n/2; i++ {
+		swap(i, n-1-i)
+	}
+}
+
+// TestRun_Random checks plugin_repositories_random is the number of the
+// user's repositories shown in shuffled order, as upstream: 0 turns the
+// section off, plugin_repositories_batch does not cap it, and
+// repositories already in the starred section are skipped.
 func TestRun_Random(t *testing.T) {
 	t.Parallel()
-	reverse := func(n int, swap func(i, j int)) {
-		for i := 0; i < n/2; i++ {
-			swap(i, n-1-i)
-		}
-	}
 	for _, tc := range []struct {
-		random any
-		want   []string
+		name string
+		in   map[string]any
+		want []string
 	}{
-		{true, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha", "octocat/gamma"}},
-		{"yes", []string{"octocat/epsilon", "octocat/beta", "octocat/alpha", "octocat/gamma"}},
-		{false, nil},
+		{"two", map[string]any{"plugin_repositories_random": 2}, []string{"octocat/epsilon", "octocat/beta"}},
+		{"string", map[string]any{"plugin_repositories_random": "3"}, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha"}},
+		{"more than repositories", map[string]any{"plugin_repositories_random": 10}, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha", "octocat/gamma"}},
+		{"zero", map[string]any{"plugin_repositories_random": 0}, nil},
+		{"batch does not cap", map[string]any{"plugin_repositories_random": 3, "plugin_repositories_batch": 1}, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha"}},
+		{"skips starred", map[string]any{"plugin_repositories_random": 4, "plugin_repositories_starred": 1}, []string{"octocat/epsilon", "octocat/beta", "octocat/alpha"}},
 	} {
 		data := plugins.NewData()
 		data.Computed.RepositoryList = octocatRepos()
-		pc := &plugins.PluginContext{
-			Inputs: map[string]any{"plugin_repositories": true, "plugin_repositories_random": tc.random},
-			Data:   data,
-		}
-		out, err := repositories.NewPluginWithShuffle(reverse).Run(context.Background(), pc)
+		inputs := map[string]any{"plugin_repositories": true}
+		maps.Copy(inputs, tc.in)
+		pc := &plugins.PluginContext{Inputs: inputs, Data: data, Provider: dataprovidertest.FromData(data), Now: time.Now}
+		out, err := repositories.NewPluginWithShuffle(reverseShuffle).Run(context.Background(), pc)
 		if err != nil {
-			t.Fatalf("random=%v: Run: %v", tc.random, err)
+			t.Fatalf("%s: Run: %v", tc.name, err)
 		}
 		r := out.(*repositories.Result)
 		var got []string
@@ -124,69 +110,38 @@ func TestRun_Random(t *testing.T) {
 			got = nameList(r.Random)
 		}
 		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("random=%v: Random = %v, want %v", tc.random, got, tc.want)
-		}
-		if want := []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon"}; !reflect.DeepEqual(nameList(r.Featured), want) {
-			t.Errorf("random=%v: Featured = %v, want it unshuffled %v", tc.random, nameList(r.Featured), want)
+			t.Errorf("%s: Random = %#v, want %#v", tc.name, got, tc.want)
 		}
 	}
 }
 
 func TestRun_FeaturedExplicitList(t *testing.T) {
 	t.Parallel()
-	data := plugins.NewData()
-	data.User = &plugins.User{Login: "octocat"}
-	data.Computed.RepositoryList = octocatRepos()
-	pc := &plugins.PluginContext{
-		Inputs: map[string]any{
-			"plugin_repositories":          true,
-			"plugin_repositories_featured": "octocat/gamma, ghost/missing, alpha",
-		},
-		Data: data,
-	}
-	out, err := repositories.Plugin.Run(context.Background(), pc)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	want := []string{"octocat/gamma", "octocat/alpha"}
-	got := nameList(out.(*repositories.Result).Featured)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Featured (explicit list) = %v, want %v", got, want)
-	}
-}
-
-// TestRun_FeaturedExplicitListWithoutLogin ensures bare "repo" entries
-// are silently skipped when the current login is unknown (no fallback
-// owner). `owner/repo` entries still resolve.
-func TestRun_FeaturedExplicitListWithoutLogin(t *testing.T) {
-	t.Parallel()
-	data := plugins.NewData()
-	data.Computed.RepositoryList = octocatRepos()
-	pc := &plugins.PluginContext{
-		Inputs: map[string]any{
-			"plugin_repositories":          true,
-			"plugin_repositories_featured": "octocat/gamma, alpha",
-		},
-		Data: data,
-	}
-	out, _ := repositories.Plugin.Run(context.Background(), pc)
-	want := []string{"octocat/gamma"} // bare "alpha" dropped (no login)
-	got := nameList(out.(*repositories.Result).Featured)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Featured = %v, want %v", got, want)
-	}
-}
-
-// TestRun_OrderForks switches order to "forks" and verifies sort.
-func TestRun_OrderForks(t *testing.T) {
-	t.Parallel()
-	r := run(t, octocatRepos(), map[string]any{
-		"plugin_repositories_order": "forks",
-	})
-	want := []string{"octocat/beta", "octocat/alpha", "octocat/gamma", "octocat/epsilon"}
-	got := nameList(r.Featured)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Featured (by forks) = %v, want %v", got, want)
+	for _, tc := range []struct {
+		user *plugins.User
+		want []string
+	}{
+		{&plugins.User{Login: "octocat"}, []string{"octocat/gamma", "octocat/alpha"}},
+		{nil, []string{"octocat/gamma"}},
+	} {
+		data := plugins.NewData()
+		data.User = tc.user
+		data.Computed.RepositoryList = octocatRepos()
+		out, err := repositories.Plugin.Run(context.Background(), &plugins.PluginContext{
+			Inputs: map[string]any{
+				"plugin_repositories":          true,
+				"plugin_repositories_featured": "octocat/gamma, ghost/missing, alpha",
+			},
+			Data:     data,
+			Provider: dataprovidertest.FromData(data),
+			Now:      time.Now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := nameList(out.(*repositories.Result).Featured); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Featured = %v, want %v", got, tc.want)
+		}
 	}
 }
 
@@ -245,26 +200,12 @@ func TestPartial_Repositories_Golden(t *testing.T) {
 	}
 	data := plugins.NewData()
 	data.SetPlugin(repositories.Name, r)
-	pc := &templates.PartialContext{Data: data}
+	pc := &templates.PartialContext{Data: data, Now: time.Now}
 	got, _, err := repositories.Partial(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Partial: %v", err)
 	}
-	gp := filepath.Join(repoRoot(t), "tests", "golden", "classic", "m4", "repositories.svg")
-	if *updateGolden {
-		_ = os.MkdirAll(filepath.Dir(gp), 0o755)
-		if werr := os.WriteFile(gp, []byte(got), 0o644); werr != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		return
-	}
-	want, err := os.ReadFile(gp)
-	if err != nil {
-		t.Fatalf("ReadFile: %v (run with -update)", err)
-	}
-	if string(want) != got {
-		t.Fatalf("golden mismatch\nwant:\n%s\n\ngot:\n%s", string(want), got)
-	}
+	golden.Compare(t, []byte(got), "classic/m4/repositories.svg")
 }
 
 func nameList(rs []plugins.Repository) []string {
@@ -275,216 +216,333 @@ func nameList(rs []plugins.Repository) []string {
 	return out
 }
 
-// === 012 starred fetch tests =========================================
-
-// runWithStarred is like run() but injects a *githubapi.REST built from
-// MockTransport so the live fetchStarred path is exercised. Returns
-// both the Result and the Data so the caller can inspect Errors.
-func runWithStarred(t *testing.T, repos []plugins.Repository, login, body string, status int) (*repositories.Result, *plugins.Data) {
-	t.Helper()
-	mux := githubapi.NewMockTransport()
-	resp := githubapi.MockResponse{Status: status, Body: []byte(body)}
-	mux.Set("GET", "/users/"+login+"/starred", resp)
-	mux.Set("GET", "/users/"+login+"/starred*", resp)
-	rest, err := githubapi.NewREST(
-		config.NewToken("MOCKED_TOKEN"),
-		"http://mock.localhost",
-		httpx.Options{Transport: mux, DisableRetries: true},
-	)
-	if err != nil {
-		t.Fatalf("NewREST: %v", err)
-	}
-	data := plugins.NewData()
-	data.Computed.RepositoryList = repos
-	data.User = &plugins.User{Login: login}
-	pc := &plugins.PluginContext{
-		Inputs: map[string]any{
-			"plugin_repositories":         true,
-			"plugin_repositories_starred": true,
-			"plugin_repositories_limit":   4,
-		},
-		Data: data,
-		REST: rest,
-	}
-	out, err := repositories.Plugin.Run(context.Background(), pc)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	return out.(*repositories.Result), data
-}
-
-const starredFixtureFourRepos = `[
-	{"full_name":"sindresorhus/awesome","description":"Awesome lists","html_url":"https://github.com/sindresorhus/awesome","private":false,"fork":false,"stargazers_count":250000,"forks_count":24000,"watchers_count":250000,"language":"Markdown"},
-	{"full_name":"golang/go","description":"The Go programming language","html_url":"https://github.com/golang/go","private":false,"fork":false,"stargazers_count":118000,"forks_count":17500,"watchers_count":118000,"language":"Go"},
-	{"full_name":"rust-lang/rust","description":"Empowering everyone","html_url":"https://github.com/rust-lang/rust","private":false,"fork":false,"stargazers_count":92000,"forks_count":12000,"watchers_count":92000,"language":"Rust"},
-	{"full_name":"torvalds/linux","description":"Linux kernel source tree","html_url":"https://github.com/torvalds/linux","private":false,"fork":false,"stargazers_count":170000,"forks_count":54000,"watchers_count":170000,"language":"C"}
-]`
-
-// TC-001: Happy path — 4 starred repos returned, distinct from Featured.
-func TestRun_Starred_HappyPath(t *testing.T) {
+// TestRun_Starred checks plugin_repositories_starred is the number of
+// the user's own repositories with the most stars, as upstream: 0 turns
+// the section off, plugin_repositories_batch does not cap it, forks
+// follow plugin_repositories_forks, and explicitly featured repositories
+// are skipped.
+func TestRun_Starred(t *testing.T) {
 	t.Parallel()
-	r, data := runWithStarred(t, octocatRepos(), "octocat", starredFixtureFourRepos, 200)
-	if len(r.Starred) != 4 {
-		t.Fatalf("Starred len = %d, want 4", len(r.Starred))
-	}
-	wantFirst := "sindresorhus/awesome"
-	if r.Starred[0].NameWithOwner != wantFirst {
-		t.Errorf("Starred[0] = %q, want %q", r.Starred[0].NameWithOwner, wantFirst)
-	}
-	// SC-001: at least one Starred entry must not match any Featured entry.
-	featured := map[string]bool{}
-	for _, f := range r.Featured {
-		featured[f.NameWithOwner] = true
-	}
-	overlap := 0
-	for _, s := range r.Starred {
-		if featured[s.NameWithOwner] {
-			overlap++
+	for _, tc := range []struct {
+		name string
+		in   map[string]any
+		want []string
+	}{
+		{"two", map[string]any{"plugin_repositories_starred": 2}, []string{"octocat/gamma", "octocat/alpha"}},
+		{"string", map[string]any{"plugin_repositories_starred": "3"}, []string{"octocat/gamma", "octocat/alpha", "octocat/beta"}},
+		{"zero", map[string]any{"plugin_repositories_starred": 0}, nil},
+		{"batch does not cap", map[string]any{"plugin_repositories_starred": 3, "plugin_repositories_batch": 1}, []string{"octocat/gamma", "octocat/alpha", "octocat/beta"}},
+		{"without forks", map[string]any{"plugin_repositories_starred": 10}, []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon"}},
+		{"with forks", map[string]any{"plugin_repositories_starred": 10, "plugin_repositories_forks": true}, []string{"octocat/gamma", "octocat/alpha", "octocat/beta", "octocat/epsilon", "octocat/delta"}},
+		{"skips featured", map[string]any{"plugin_repositories_starred": 2, "plugin_repositories_featured": "octocat/gamma"}, []string{"octocat/alpha", "octocat/beta"}},
+	} {
+		r := run(t, octocatRepos(), tc.in)
+		var got []string
+		if r.Starred != nil {
+			got = nameList(r.Starred)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: Starred = %#v, want %#v", tc.name, got, tc.want)
 		}
 	}
-	if overlap == len(r.Starred) {
-		t.Errorf("all Starred entries overlap with Featured — fetch likely returned the placeholder")
-	}
-	if errs := data.SnapshotErrors(); len(errs) != 0 {
-		t.Errorf("unexpected Data.Errors: %v", errs)
-	}
 }
 
-// TC-002: Mapping correctness — private + fork + language fields land on Repository.
-func TestRun_Starred_MappingCorrectness(t *testing.T) {
+// TestRun_StarredCandidates checks the starred section, like upstream's
+// query, considers only the starred count plus 10 repositories with the
+// most stars, so it is empty when all of those are already featured.
+func TestRun_StarredCandidates(t *testing.T) {
 	t.Parallel()
-	body := `[
-		{"full_name":"acme/secret","description":"private one","html_url":"https://github.com/acme/secret","private":true,"fork":false,"stargazers_count":3,"forks_count":1,"watchers_count":3,"language":"Go"},
-		{"full_name":"forky/clone","description":"forked","html_url":"https://github.com/forky/clone","private":false,"fork":true,"stargazers_count":10,"forks_count":0,"watchers_count":10,"language":""}
-	]`
-	r, _ := runWithStarred(t, octocatRepos(), "octocat", body, 200)
-	if len(r.Starred) != 2 {
-		t.Fatalf("Starred len = %d, want 2", len(r.Starred))
+	const total = 12
+	repos := make([]plugins.Repository, 0, total)
+	featured := make([]string, 0, total)
+	for index := range total {
+		name := fmt.Sprintf("octocat/repo%02d", index)
+		repos = append(repos, plugins.Repository{NameWithOwner: name, Stars: total - index})
+		if index < total-1 {
+			featured = append(featured, name)
+		}
 	}
-	if r.Starred[0].Visibility != "private" {
-		t.Errorf("Starred[0].Visibility = %q, want private", r.Starred[0].Visibility)
-	}
-	if r.Starred[0].Language == nil || r.Starred[0].Language.Name != "Go" {
-		t.Errorf("Starred[0].Language = %+v, want {Name:Go}", r.Starred[0].Language)
-	}
-	if !r.Starred[1].IsFork {
-		t.Errorf("Starred[1].IsFork = false, want true")
-	}
-	if r.Starred[1].Language != nil {
-		t.Errorf("Starred[1].Language = %+v, want nil for empty language string", r.Starred[1].Language)
+	r := run(t, repos, map[string]any{
+		"plugin_repositories_starred":  1,
+		"plugin_repositories_featured": strings.Join(featured, ","),
+	})
+	if len(r.Starred) != 0 {
+		t.Errorf("Starred = %v, want none: the 11 candidates are all featured", nameList(r.Starred))
 	}
 }
 
-// TC-003: Network failure (5xx) — Starred is nil, RetryableError recorded.
-func TestRun_Starred_NetworkFailure(t *testing.T) {
-	t.Parallel()
-	r, data := runWithStarred(t, octocatRepos(), "octocat", `{"message":"boom"}`, 502)
-	if r.Starred != nil {
-		t.Errorf("Starred = %v, want nil on 5xx", r.Starred)
-	}
-	errs := data.SnapshotErrors()
-	if len(errs) != 1 {
-		t.Fatalf("Data.Errors len = %d, want 1: %v", len(errs), errs)
-	}
-	var rerr *xerrors.RetryableError
-	if !errors.As(errs[0], &rerr) {
-		t.Errorf("error not *RetryableError: %T %v", errs[0], errs[0])
-	}
-	// Featured must remain populated even when Starred fails (SC-003).
-	if len(r.Featured) == 0 {
-		t.Errorf("Featured emptied as side-effect of Starred failure")
-	}
-}
-
-// TC-004: Empty user login → no HTTP call, Starred is empty slice.
-func TestRun_Starred_EmptyLogin(t *testing.T) {
-	t.Parallel()
-	mux := githubapi.NewMockTransport()
-	rest, err := githubapi.NewREST(
-		config.NewToken("MOCKED_TOKEN"),
-		"http://mock.localhost",
-		httpx.Options{Transport: mux, DisableRetries: true},
-	)
-	if err != nil {
-		t.Fatalf("NewREST: %v", err)
-	}
-	data := plugins.NewData()
-	data.Computed.RepositoryList = octocatRepos()
-	data.User = &plugins.User{Login: ""} // empty login
-	pc := &plugins.PluginContext{
-		Inputs: map[string]any{
-			"plugin_repositories":         true,
-			"plugin_repositories_starred": true,
-		},
-		Data: data,
-		REST: rest,
-	}
-	out, err := repositories.Plugin.Run(context.Background(), pc)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	r := out.(*repositories.Result)
-	if r.Starred == nil || len(r.Starred) != 0 {
-		t.Errorf("Starred = %v, want empty slice []", r.Starred)
-	}
-	if calls := mux.Calls(); len(calls) != 0 {
-		t.Errorf("unexpected HTTP calls: %+v", calls)
-	}
-}
-
-// TC-006: REST nil + starred enabled → fall back to placeholder (FR-006).
-//
-// This preserves existing M4 tests that construct a PluginContext
-// without a REST client; they still expect Starred to be populated as
-// a Featured copy.
-func TestRun_Starred_RESTNilFallback(t *testing.T) {
-	t.Parallel()
-	data := plugins.NewData()
-	data.Computed.RepositoryList = octocatRepos()
-	data.User = &plugins.User{Login: "octocat"}
-	pc := &plugins.PluginContext{
-		Inputs: map[string]any{
-			"plugin_repositories":         true,
-			"plugin_repositories_starred": true,
-		},
-		Data: data,
-		// REST: nil — placeholder fallback path
-	}
-	out, err := repositories.Plugin.Run(context.Background(), pc)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	r := out.(*repositories.Result)
-	if len(r.Starred) == 0 {
-		t.Errorf("Starred empty under REST-nil fallback; expected Featured copy")
-	}
-	// Featured-copy means the names overlap exactly with Featured.
-	if !reflect.DeepEqual(nameList(r.Starred), nameList(r.Featured)) {
-		t.Errorf("Starred should equal Featured under fallback\nStarred=%v\nFeatured=%v",
-			nameList(r.Starred), nameList(r.Featured))
-	}
-}
-
-// TestRun_PluginDisabled_Skipped covers the gate-off path: without a
-// truthy `plugin_repositories` input, Run must Skip before reaching the
-// dataprovider or any API client. The GraphQL mux has no handlers, so
-// any GraphQL call fails the test.
 func TestRun_PluginDisabled_Skipped(t *testing.T) {
 	t.Parallel()
-	gql := mocks.NewGraphQLMux(t)
-	rest := mocks.NewRESTMux(t)
-	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithREST(rest))
-	pc.Provider = dataprovider.New("octocat", "", pc.GraphQL, pc.REST, pc.Logger, dataprovider.Options{})
+	result := mocks.RunDisabledPlugin(t, repositories.Plugin).(*repositories.Result)
+	if !result.Skipped || result.SkippedReason != "plugin disabled" {
+		t.Errorf("Skipped = %v, reason = %q, want plugin disabled", result.Skipped, result.SkippedReason)
+	}
+}
 
+// TestRun_ForksFromAllRepositories — the plugin reads the provider's
+// AllRepositories, so plugin_repositories_forks alone decides whether
+// forks show, whatever repositories_forks left in Repositories.
+func TestRun_ForksFromAllRepositories(t *testing.T) {
+	t.Parallel()
+	mock := dataprovidertest.NewCountingMock()
+	mock.RepositoriesFn = func(context.Context) ([]plugins.Repository, error) {
+		return slices.DeleteFunc(octocatRepos(), func(r plugins.Repository) bool { return r.IsFork }), nil
+	}
+	mock.AllRepositoriesFn = func(context.Context) ([]plugins.Repository, error) { return octocatRepos(), nil }
+	for _, forks := range []bool{false, true} {
+		pc := &plugins.PluginContext{
+			Inputs:   map[string]any{"plugin_repositories": true, "plugin_repositories_forks": forks},
+			Data:     plugins.NewData(),
+			Provider: mock,
+			Now:      time.Now,
+		}
+		out, err := repositories.Plugin.Run(context.Background(), pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(nameList(out.(*repositories.Result).Featured), "octocat/delta"); got != forks {
+			t.Errorf("plugin_repositories_forks=%v: fork featured = %v", forks, got)
+		}
+	}
+}
+
+// reposWithPrivate is octocatRepos plus the private octocat/secret, the
+// most starred of them.
+func reposWithPrivate() []plugins.Repository {
+	return append(octocatRepos(), plugins.Repository{
+		NameWithOwner: "octocat/secret", URL: "https://github.com/octocat/secret", Visibility: "private", Stars: 500,
+	})
+}
+
+// TestRun_PrivateSections asserts a private repository from the account
+// list reaches Featured, Starred and Random only when
+// repositories_private is show, even when plugin_repositories_featured
+// names it.
+func TestRun_PrivateSections(t *testing.T) {
+	t.Parallel()
+	sections := []struct {
+		name   string
+		inputs map[string]any
+		pick   func(*repositories.Result) []plugins.Repository
+	}{
+		{"featured", map[string]any{}, func(r *repositories.Result) []plugins.Repository { return r.Featured }},
+		{"featured by name", map[string]any{"plugin_repositories_featured": "octocat/secret, octocat/alpha"}, func(r *repositories.Result) []plugins.Repository { return r.Featured }},
+		{"starred", map[string]any{"plugin_repositories_starred": 10}, func(r *repositories.Result) []plugins.Repository { return r.Starred }},
+		{"random", map[string]any{"plugin_repositories_random": 10}, func(r *repositories.Result) []plugins.Repository { return r.Random }},
+	}
+	for _, mode := range []string{"", "hide", "exclude", "show"} {
+		for _, section := range sections {
+			t.Run(section.name+"/mode="+mode, func(t *testing.T) {
+				t.Parallel()
+				inputs := maps.Clone(section.inputs)
+				if mode != "" {
+					inputs["repositories_private"] = mode
+				}
+				names := nameList(section.pick(run(t, reposWithPrivate(), inputs)))
+				if got, want := slices.Contains(names, "octocat/secret"), mode == "show"; got != want {
+					t.Errorf("octocat/secret listed = %v, want %v (%v)", got, want, names)
+				}
+				if !slices.Contains(names, "octocat/alpha") {
+					t.Errorf("%v, want the public octocat/alpha kept", names)
+				}
+			})
+		}
+	}
+}
+
+const pinnedWithPrivate = `{"data":{"user":{"pinnedItems":{"nodes":[
+	{"__typename":"Repository","nameWithOwner":"octocat/secret","description":null,"url":"https://github.com/octocat/secret","isPrivate":true,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null},
+	{"__typename":"Repository","nameWithOwner":"octocat/alpha","description":"public","url":"https://github.com/octocat/alpha","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":100,"forkCount":10,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null}
+]}}}}`
+
+// TestRun_PrivatePinned asserts a private pinned repository is listed
+// only when repositories_private is show.
+func TestRun_PrivatePinned(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode string
+		want []string
+	}{
+		{"", []string{"octocat/alpha"}},
+		{"exclude", []string{"octocat/alpha"}},
+		{"show", []string{"octocat/secret", "octocat/alpha"}},
+	} {
+		t.Run("mode="+tc.mode, func(t *testing.T) {
+			t.Parallel()
+			gql := mocks.NewGraphQLMux(t)
+			gql.OnBody("UserPinnedItems", http.StatusOK, pinnedWithPrivate)
+			data := plugins.NewData()
+			data.Computed.RepositoryList = octocatRepos()
+			inputs := map[string]any{"user": "octocat", "plugin_repositories": true, "plugin_repositories_pinned": 6}
+			if tc.mode != "" {
+				inputs["repositories_private"] = tc.mode
+			}
+			pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithInputs(inputs), mocks.WithData(data))
+			pc.Provider = dataprovidertest.FromData(data)
+			out, err := repositories.Plugin.Run(context.Background(), pc)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := nameList(out.(*repositories.Result).Pinned); !slices.Equal(got, tc.want) {
+				t.Errorf("Pinned = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// pinnedFour lists four pinned public repositories, octocat/alpha first.
+const pinnedFour = `{"data":{"user":{"pinnedItems":{"nodes":[
+	{"__typename":"Repository","nameWithOwner":"octocat/alpha","description":null,"url":"https://github.com/octocat/alpha","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":100,"forkCount":30,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null},
+	{"__typename":"Repository","nameWithOwner":"octocat/pin1","description":null,"url":"https://github.com/octocat/pin1","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null},
+	{"__typename":"Repository","nameWithOwner":"octocat/pin2","description":null,"url":"https://github.com/octocat/pin2","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null},
+	{"__typename":"Repository","nameWithOwner":"octocat/pin3","description":null,"url":"https://github.com/octocat/pin3","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null}
+]}}}}`
+
+// runWithPinned runs the plugin over octocatRepos with a GraphQL client
+// whose viewer pins pinnedFour, and reports how many times the pinned
+// items were fetched.
+func runWithPinned(t *testing.T, in map[string]any) (*repositories.Result, int) {
+	t.Helper()
+	return runWithPinnedItems(t, pinnedFour, in)
+}
+
+// runWithPinnedItems is runWithPinned with the pinned items response
+// given as pinnedBody.
+func runWithPinnedItems(t *testing.T, pinnedBody string, in map[string]any) (*repositories.Result, int) {
+	t.Helper()
+	gql := mocks.NewGraphQLMux(t)
+	gql.OnBody("UserPinnedItems", http.StatusOK, pinnedBody)
+	data := plugins.NewData()
+	data.User = &plugins.User{Login: "octocat"}
+	data.Computed.RepositoryList = octocatRepos()
+	inputs := map[string]any{"user": "octocat", "plugin_repositories": true}
+	maps.Copy(inputs, in)
+	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithInputs(inputs), mocks.WithData(data))
+	pc.Provider = dataprovidertest.FromData(data)
 	out, err := repositories.Plugin.Run(context.Background(), pc)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	r := out.(*repositories.Result)
-	if !r.Skipped || r.SkippedReason != "plugin disabled" {
-		t.Errorf("Skipped = %v, SkippedReason = %q; want true, %q", r.Skipped, r.SkippedReason, "plugin disabled")
+	return out.(*repositories.Result), gql.Calls("UserPinnedItems")
+}
+
+// TestRun_PinnedCount checks plugin_repositories_pinned is the number of
+// pinned repositories shown, as upstream: 0 or a non-numeric value turns
+// the section off, and N keeps the first N pinned repositories that are
+// not explicitly featured.
+func TestRun_PinnedCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		in   map[string]any
+		want []string
+	}{
+		{"unset", map[string]any{}, nil},
+		{"zero", map[string]any{"plugin_repositories_pinned": 0}, nil},
+		{"non-numeric", map[string]any{"plugin_repositories_pinned": "yes"}, nil},
+		{"one", map[string]any{"plugin_repositories_pinned": 1}, []string{"octocat/alpha"}},
+		{"string", map[string]any{"plugin_repositories_pinned": "3"}, []string{"octocat/alpha", "octocat/pin1", "octocat/pin2"}},
+		{"more than pinned", map[string]any{"plugin_repositories_pinned": 6}, []string{"octocat/alpha", "octocat/pin1", "octocat/pin2", "octocat/pin3"}},
+		{"skips featured", map[string]any{"plugin_repositories_pinned": 2, "plugin_repositories_featured": "alpha"}, []string{"octocat/pin1", "octocat/pin2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, calls := runWithPinned(t, tc.in)
+			if got := nameList(r.Pinned); !slices.Equal(got, tc.want) {
+				t.Errorf("Pinned = %v, want %v", got, tc.want)
+			}
+			if wantCalls := min(len(tc.want), 1); calls != wantCalls {
+				t.Errorf("pinned items fetched %d times, want %d", calls, wantCalls)
+			}
+		})
 	}
-	if n := rest.TotalCalls(); n != 0 {
-		t.Errorf("REST calls = %d, want 0", n)
+}
+
+// pinnedGammaSecond pins octocat/pin1 and then octocat/gamma, the most
+// starred of octocatRepos.
+const pinnedGammaSecond = `{"data":{"user":{"pinnedItems":{"nodes":[
+	{"__typename":"Repository","nameWithOwner":"octocat/pin1","description":null,"url":"https://github.com/octocat/pin1","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null},
+	{"__typename":"Repository","nameWithOwner":"octocat/gamma","description":null,"url":"https://github.com/octocat/gamma","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":200,"forkCount":10,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null}
+]}}}}`
+
+// TestRun_PinnedPastCountSkippedByStarred checks a pinned repository
+// past the plugin_repositories_pinned count is left out of the starred
+// section, as upstream marks every fetched pinned repository shown.
+func TestRun_PinnedPastCountSkippedByStarred(t *testing.T) {
+	t.Parallel()
+	r, _ := runWithPinnedItems(t, pinnedGammaSecond, map[string]any{
+		"plugin_repositories_pinned":  1,
+		"plugin_repositories_starred": 2,
+	})
+	if got, want := nameList(r.Pinned), []string{"octocat/pin1"}; !slices.Equal(got, want) {
+		t.Errorf("Pinned = %v, want %v", got, want)
+	}
+	if got, want := nameList(r.Starred), []string{"octocat/alpha", "octocat/beta"}; !slices.Equal(got, want) {
+		t.Errorf("Starred = %v, want %v", got, want)
+	}
+}
+
+// pinnedRepoJSON is a public pinned repository node named nameWithOwner.
+func pinnedRepoJSON(nameWithOwner string) string {
+	return fmt.Sprintf(`{"__typename":"Repository","nameWithOwner":%q,"description":null,"url":"https://github.com/%s","isPrivate":false,"isFork":false,"createdAt":"2020-01-01T00:00:00Z","stargazerCount":1,"forkCount":0,"issues":{"totalCount":0},"pullRequests":{"totalCount":0},"licenseInfo":null,"primaryLanguage":null}`, nameWithOwner, nameWithOwner)
+}
+
+// TestRun_PinnedReadsRenderedUser checks the pinned section lists the
+// repositories the rendered user pinned, read from user(login:), and not
+// those of the token's owner.
+func TestRun_PinnedReadsRenderedUser(t *testing.T) {
+	t.Parallel()
+	gql := mocks.NewGraphQLMux(t)
+	gql.OnFunc("UserPinnedItems", func(vars map[string]any) (int, string) {
+		if vars["login"] != "hubot" {
+			t.Errorf("UserPinnedItems login = %v, want hubot", vars["login"])
+		}
+		return http.StatusOK, `{"data":{"user":{"pinnedItems":{"nodes":[` + pinnedRepoJSON("hubot/pin") + `]}}}}`
+	})
+	data := plugins.NewData()
+	data.Computed.RepositoryList = []plugins.Repository{{NameWithOwner: "hubot/own", Stars: 1}}
+	inputs := map[string]any{"user": "hubot", "plugin_repositories": true, "plugin_repositories_pinned": 6}
+	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithInputs(inputs), mocks.WithData(data))
+	pc.Provider = dataprovidertest.FromData(data)
+	out, err := repositories.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got, want := nameList(out.(*repositories.Result).Pinned), []string{"hubot/pin"}; !slices.Equal(got, want) {
+		t.Errorf("Pinned = %v, want %v", got, want)
+	}
+}
+
+// TestRun_PinnedReadsOrganization checks an organization's pinned
+// section is read from organization(login:), because user(login:) does
+// not resolve an organization.
+func TestRun_PinnedReadsOrganization(t *testing.T) {
+	t.Parallel()
+	gql := mocks.NewGraphQLMux(t)
+	gql.OnFunc("OrganizationPinnedItems", func(vars map[string]any) (int, string) {
+		if vars["login"] != "octo-org" {
+			t.Errorf("OrganizationPinnedItems login = %v, want octo-org", vars["login"])
+		}
+		return http.StatusOK, `{"data":{"organization":{"pinnedItems":{"nodes":[` + pinnedRepoJSON("octo-org/pin") + `]}}}}`
+	})
+	provider := dataprovidertest.NewCountingMock()
+	provider.ProfileFn = func(context.Context) (*plugins.Profile, error) {
+		return &plugins.Profile{Kind: plugins.ProfileKindOrganization, Organization: &plugins.Organization{Login: "octo-org"}}, nil
+	}
+	provider.AllRepositoriesFn = func(context.Context) ([]plugins.Repository, error) {
+		return []plugins.Repository{{NameWithOwner: "octo-org/own", Stars: 1}}, nil
+	}
+	inputs := map[string]any{"user": "octo-org", "plugin_repositories": true, "plugin_repositories_pinned": 6}
+	pc := mocks.NewPluginContext(t, mocks.WithGraphQL(gql), mocks.WithInputs(inputs))
+	pc.Provider = provider
+	out, err := repositories.Plugin.Run(context.Background(), pc)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got, want := nameList(out.(*repositories.Result).Pinned), []string{"octo-org/pin"}; !slices.Equal(got, want) {
+		t.Errorf("Pinned = %v, want %v", got, want)
+	}
+	if errs := pc.Data.Errors; len(errs) != 0 {
+		t.Errorf("Data.Errors = %v, want none", errs)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
@@ -14,7 +15,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mjun0812/github-metrics/assets"
+	"github.com/mjun0812/github-metrics/internal/action"
 	"github.com/mjun0812/github-metrics/internal/engine"
+	"github.com/mjun0812/github-metrics/internal/metadata"
+	"github.com/mjun0812/github-metrics/internal/plugins/effort"
 	"github.com/mjun0812/github-metrics/internal/testutil/mocks"
 	"github.com/mjun0812/github-metrics/internal/testutil/viewport"
 )
@@ -31,9 +35,9 @@ var rootHeightRe = regexp.MustCompile(`^<svg\b[^>]*? height="(\d+)"`)
 
 // TestNumericInputs_OutOfRange drives every numeric input a plugin
 // declares in assets/plugins/<slug>/metadata.yml through engine.Compute
-// at out-of-range values. Nothing applies metadata.yml min/max at
-// runtime, so each plugin has to clamp where it reads the input: a
-// missing clamp shows up here as a plugin error (most often the
+// at out-of-range values, after the action's ClampNumberInputs has
+// applied the metadata.yml min/max as a real run does: a missing bound
+// shows up here as a plugin error (most often the
 // EXCESSIVE_PAGINATION the GraphQL fixture returns like GitHub does) or
 // as a runaway card.
 func TestNumericInputs_OutOfRange(t *testing.T) {
@@ -46,11 +50,15 @@ func TestNumericInputs_OutOfRange(t *testing.T) {
 // out-of-range value pushes a section's content outside the viewport
 // the section reported.
 func TestNumericInputs_OutOfRange_ResvgNotClipped(t *testing.T) {
-	r := withResvg(t)
+	rasterizer := withResvg(t)
+	// Different inputs can produce byte-identical cards after clamping.
+	// Compute and bound every case, but rasterize each distinct card once.
+	seen := make(map[string]bool)
 	forEachOutOfRangeInput(t, func(t *testing.T, svg []byte) {
 		// Rasterizing a runaway card would take minutes.
-		if assertBounded(t, svg) {
-			viewport.AssertNotClipped(t, r, svg)
+		if assertBounded(t, svg) && !seen[string(svg)] {
+			seen[string(svg)] = true
+			viewport.AssertNotClipped(t, rasterizer, svg)
 		}
 	})
 }
@@ -134,6 +142,7 @@ func forEachOutOfRangeInput(t *testing.T, check func(t *testing.T, svg []byte)) 
 						inputs[k] = v
 					}
 					inputs[key] = value
+					action.ClampNumberInputs(inputs, metadata.Inputs(), slog.New(slog.DiscardHandler))
 
 					res, err := engine.Compute(context.Background(), engine.Request{
 						Login:    "octocat",
@@ -159,8 +168,16 @@ func forEachOutOfRangeInput(t *testing.T, check func(t *testing.T, svg []byte)) 
 // does not list them.
 var numericOnlyCases = []perPluginCase{
 	{
+		slug:        "effort",
+		extraInputs: map[string]any{effort.ClonerKey: effortCloner},
+	},
+	{
 		slug:     "calendar",
 		fixtures: map[string]string{"UserIsocalendar": p1UserIsocalendar},
+	},
+	{
+		slug:      "releases",
+		restSetup: releasesREST,
 	},
 	{
 		slug: "habits",
@@ -171,6 +188,12 @@ var numericOnlyCases = []perPluginCase{
 			m.OnBody("/users/octocat/events", 200, fmt.Sprintf(
 				`[{"type":"PushEvent","created_at":%q},{"type":"PushEvent","created_at":%q}]`,
 				now.Add(-time.Hour).Format(time.RFC3339), now.Add(-26*time.Hour).Format(time.RFC3339)))
+		},
+	},
+	{
+		slug: "notable",
+		fixtures: map[string]string{
+			"UserNotable": `{"data":{"user":{"repositoriesContributedTo":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}`,
 		},
 	},
 	{

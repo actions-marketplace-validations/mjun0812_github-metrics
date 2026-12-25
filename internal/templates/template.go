@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/plugins"
+	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
 
 // Template is the contract every renderer implements.
@@ -51,8 +54,7 @@ type Template interface {
 type PartialFunc func(ctx context.Context, pc *PartialContext) (markup string, height int, err error)
 
 // PartialContext carries the data a partial needs to render its slice
-// of the SVG/Markdown output. Helpers (octicon/twemoji/gemoji) land in
-// M3; the field is nil-safe for M1 callers.
+// of the SVG/Markdown output. The engine sets every field.
 type PartialContext struct {
 	Inputs map[string]any
 	Logger *slog.Logger
@@ -60,18 +62,44 @@ type PartialContext struct {
 	// Provider is the lazy + memoized dataprovider (#603) the engine
 	// constructs per request. Partials read the resolved user /
 	// organization / repository via Provider rather than the legacy
-	// pc.Data fields. Nil-safe: unit tests that build PartialContext
-	// by hand without wiring a Provider fall back to pc.Data fields.
+	// pc.Data fields.
 	Provider plugins.Provider
+	// Now is the run's clock. Partials read the current time only from
+	// it.
+	Now func() time.Time
 }
 
-// AllowedFormats is the M1 set of output formats. terminal/markdown
-// templates are NOT adopted in this spec (constitution principle III).
+// AllowedFormats is the set of output formats. "markdown" is a format
+// of the classic template (docs/scope.md §2.3); terminal / markdown
+// templates are not adopted.
 var AllowedFormats = map[string]struct{}{
-	"svg":  {},
-	"png":  {},
-	"jpeg": {},
-	"json": {},
+	"svg":      {},
+	"png":      {},
+	"jpeg":     {},
+	"json":     {},
+	"yaml":     {},
+	"markdown": {},
+}
+
+// MarkdownOptions tunes [MarkdownTemplate.RunMarkdown].
+type MarkdownOptions struct {
+	// SVGPath reports the path, relative to the markdown file, of the
+	// per-plugin SVG written for slug. A plugin without a markdown
+	// partial is embedded through `<img>` when it reports ok, and left
+	// out otherwise. Nil leaves every such plugin out.
+	SVGPath func(slug string) (path string, ok bool)
+	// Template is the text of the markdown template file. Empty
+	// renders the default document: every section, in plugin order.
+	Template string
+}
+
+// MarkdownTemplate is implemented by templates that render the
+// "markdown" output format.
+type MarkdownTemplate interface {
+	// RunMarkdown renders the markdown document. omitted lists the
+	// enabled plugins that have neither a markdown partial nor an SVG
+	// to embed.
+	RunMarkdown(ctx context.Context, pc *PartialContext, opts MarkdownOptions) (doc string, omitted []string, err error)
 }
 
 // CheckFormat returns an UnsupportedFormatError when format is not in
@@ -103,6 +131,34 @@ func CheckAccount(meta *TemplateMetadata, account string) error {
 		}
 	}
 	return xerrors.NewInputError("account", fmt.Errorf("template supports: %v", meta.Supports))
+}
+
+// ExternalRenderer returns the renderer of the plugin slug when it is
+// one Data.ExternalPlugins lists, its plugin_<slug> input is truthy
+// and its result renders itself and was not skipped.
+func ExternalRenderer(pc *PartialContext, slug string) (plugins.SectionRenderer, bool) {
+	if !pluginutil.TruthyInput(pc.Inputs, "plugin_"+slug) {
+		return nil, false
+	}
+	if !slices.Contains(pc.Data.ExternalPlugins(), slug) {
+		return nil, false
+	}
+	raw, present := pc.Data.GetPlugin(slug)
+	if !present {
+		return nil, false
+	}
+	if skipper, ok := raw.(interface{ IsSkipped() bool }); ok && skipper.IsSkipped() {
+		return nil, false
+	}
+	renderer, ok := raw.(plugins.SectionRenderer)
+	return renderer, ok
+}
+
+// IsExternal reports whether slug names a plugin Data.ExternalPlugins
+// lists. A template skips its own partial of that name, as the
+// external plugin's section takes its place.
+func IsExternal(pc *PartialContext, slug string) bool {
+	return slices.Contains(pc.Data.ExternalPlugins(), slug)
 }
 
 // Registry plumbing -----------------------------------------------------

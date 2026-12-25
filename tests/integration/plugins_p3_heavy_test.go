@@ -21,7 +21,7 @@ import (
 	"github.com/mjun0812/github-metrics/internal/httpx"
 	"github.com/mjun0812/github-metrics/internal/render"
 
-	"github.com/mjun0812/github-metrics/internal/plugins/languages"
+	_ "github.com/mjun0812/github-metrics/internal/plugins/languages"
 )
 
 // makeHeavyRepo prepares a minimal git repo with the supplied
@@ -37,10 +37,10 @@ func makeHeavyRepo(t *testing.T, dir string, files map[string]string) string {
 	}
 	for name, content := range files {
 		full := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir %s parent: %v", name, err)
 		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		if err = os.WriteFile(full, []byte(content), 0o644); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
@@ -49,14 +49,15 @@ func makeHeavyRepo(t *testing.T, dir string, files map[string]string) string {
 		t.Fatalf("Worktree: %v", err)
 	}
 	for name := range files {
-		if _, err := wt.Add(name); err != nil {
+		if _, err = wt.Add(name); err != nil {
 			t.Fatalf("Add %s: %v", name, err)
 		}
 	}
 	_, err = wt.Commit("seed", &gogit.CommitOptions{
+		// The indepth analysis counts the commits of the user, octocat.
 		Author: &object.Signature{
-			Name:  "Test",
-			Email: "test@example.com",
+			Name:  "The Octocat",
+			Email: "octocat@example.com",
 			When:  time.Now(),
 		},
 	})
@@ -73,7 +74,7 @@ type fsCloner struct {
 	sources map[string]string
 }
 
-func (f *fsCloner) Clone(ctx context.Context, dst, url string) (string, error) {
+func (f *fsCloner) Clone(ctx context.Context, dst, url string, _ bool) (string, error) {
 	src, ok := f.sources[url]
 	if !ok {
 		return "", &cloneMissError{url: url}
@@ -174,16 +175,18 @@ func TestComputeSVG_P3HeavyAllPlugins(t *testing.T) {
 	}
 
 	deps := engine.Deps{
-		GraphQL: gql,
-		REST:    rest,
-		Render:  &render.FakeRenderer{},
+		GraphQL:      gql,
+		REST:         rest,
+		HTTPClient:   newPixelHTTPClient(),
+		Now:          time.Now,
+		HistoryClone: cln.Clone,
+		Render:       &render.FakeRenderer{},
 	}
 
 	inputs := map[string]any{
 		"plugin_languages":          true,
 		"plugin_languages_sections": "most-used,recently-used",
 		"plugin_languages_indepth":  true,
-		languages.IndepthClonerKey:  languages.IndepthCloner(cln),
 	}
 
 	res, err := engine.Compute(context.Background(), engine.Request{

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mjun0812/github-metrics/internal/config"
+	"github.com/mjun0812/github-metrics/internal/dataprovider/dataprovidertest"
 	"github.com/mjun0812/github-metrics/internal/engine"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/base"
@@ -27,12 +29,9 @@ func TestMarshal_TopLevelShape(t *testing.T) {
 	data.Computed.Repositories.LicensePreference = []plugins.LicenseShare{{Name: "MIT", Count: 4}, {Name: "Apache-2.0", Count: 2}}
 	data.Plugins["base"] = &base.Result{Profile: &plugins.Profile{}, RepositorySummary: &data.Computed.Repositories}
 
-	body, err := engine.Marshal(data)
+	body, err := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
-	}
-	if !json.Valid(body) {
-		t.Fatalf("Marshal produced invalid JSON: %s", body)
 	}
 	var got map[string]any
 	if err := json.Unmarshal(body, &got); err != nil {
@@ -85,6 +84,100 @@ func TestMarshal_TopLevelShape(t *testing.T) {
 	}
 }
 
+// TestMarshal_OmitEmpty asserts struct fields tagged omitempty are left
+// out when empty, as encoding/json leaves them out, while untagged and
+// non-empty fields stay, and a struct field is never empty.
+func TestMarshal_OmitEmpty(t *testing.T) {
+	t.Parallel()
+
+	type inner struct {
+		Value int `json:"value"`
+	}
+	type result struct {
+		EmptyString string         `json:"emptyString,omitempty"`
+		EmptySlice  []string       `json:"emptySlice,omitempty"`
+		EmptyMap    map[string]int `json:"emptyMap,omitempty"`
+		NilPointer  *inner         `json:"nilPointer,omitempty"`
+		False       bool           `json:"false,omitempty"`
+		Zero        int            `json:"zero,omitempty"`
+		ZeroStruct  inner          `json:"zeroStruct,omitempty"`
+		Kept        string         `json:"kept,omitempty"`
+		Untagged    int
+		Unnamed     int    `json:",omitempty"`
+		Plain       string `json:"plain"`
+	}
+	data := plugins.NewData()
+	data.Plugins["sample"] = &result{EmptySlice: []string{}, EmptyMap: map[string]int{}, Kept: "x"}
+
+	body, err := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var got struct {
+		Plugins map[string]map[string]any `json:"plugins"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	sample := got.Plugins["sample"]
+	for _, key := range []string{"emptyString", "emptySlice", "emptyMap", "nilPointer", "false", "zero", "unnamed", ""} {
+		if value, ok := sample[key]; ok {
+			t.Errorf("empty omitempty field %q = %v, want it left out", key, value)
+		}
+	}
+	for _, key := range []string{"zeroStruct", "kept", "untagged", "plain"} {
+		if _, ok := sample[key]; !ok {
+			t.Errorf("field %q missing from %v", key, sample)
+		}
+	}
+}
+
+// TestMarshal_UniqueLogins publishes the login lists of watchers and
+// stargazers beside the per-repository sums, with the distinct count
+// only when every list is complete, and leaves them out while they were
+// not fetched.
+func TestMarshal_UniqueLogins(t *testing.T) {
+	t.Parallel()
+	data := plugins.NewData()
+	data.Computed.Repositories.Watchers = 5
+	data.Computed.Repositories.UniqueWatchers = &plugins.RepositoryLogins{
+		Complete: map[string][]string{"octocat/alpha": {"ann", "octocat"}, "octocat/beta": {"octocat"}, "octocat/gamma": {}},
+	}
+	data.Computed.Repositories.UniqueStargazers = &plugins.RepositoryLogins{
+		Complete:   map[string][]string{"octocat/alpha": {"ann"}},
+		Incomplete: map[string]plugins.PartialLogins{"octocat/beta": {TotalCount: 300, Logins: []string{"bob"}}},
+	}
+	body, err := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var got struct {
+		Computed map[string]json.RawMessage `json:"computed"`
+	}
+	if err = json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for key, want := range map[string]string{
+		"uniqueWatchers":   `{"complete":{"octocat/alpha":["ann","octocat"],"octocat/beta":["octocat"],"octocat/gamma":[]},"count":2,"incomplete":{}}`,
+		"uniqueStargazers": `{"complete":{"octocat/alpha":["ann"]},"incomplete":{"octocat/beta":{"logins":["bob"],"totalCount":300}}}`,
+	} {
+		if string(got.Computed[key]) != want {
+			t.Errorf("computed.%s = %s, want %s", key, got.Computed[key], want)
+		}
+	}
+	if !strings.Contains(string(got.Computed["repositories"]), `"watchers":5`) {
+		t.Errorf("computed.repositories = %s, want the per-repository sum watchers 5", got.Computed["repositories"])
+	}
+
+	body, err = engine.MarshalWithProvider(context.Background(), plugins.NewData(), dataprovidertest.FromData(plugins.NewData()))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(body), "unique") {
+		t.Errorf("output without fetched lists has login lists: %s", body)
+	}
+}
+
 func TestMarshal_TimezoneError(t *testing.T) {
 	t.Parallel()
 
@@ -92,7 +185,7 @@ func TestMarshal_TimezoneError(t *testing.T) {
 	data.Config.Timezone.Name = "UTC"
 	data.Config.Timezone.Error = errors.New("invalid timezone: Not/AZone")
 
-	body, _ := engine.Marshal(data)
+	body, _ := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
 	if !strings.Contains(string(body), `"invalid timezone: Not/AZone"`) {
 		t.Fatalf("timezone error not surfaced into errors[]: %s", body)
 	}
@@ -104,7 +197,7 @@ func TestMarshal_TokenNeverLeaks(t *testing.T) {
 	data := plugins.NewData()
 	data.SetPlugin("traffic", config.NewToken("ghp_secret_value"))
 
-	body, _ := engine.Marshal(data)
+	body, _ := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
 	if strings.Contains(string(body), "ghp_secret_value") {
 		t.Fatalf("Token raw value leaked into JSON: %s", body)
 	}
@@ -119,25 +212,9 @@ func TestMarshal_TimeAsRFC3339(t *testing.T) {
 	data := plugins.NewData()
 	data.SetPlugin("ts", time.Date(2025, 1, 1, 0, 30, 0, 0, time.UTC))
 
-	body, _ := engine.Marshal(data)
+	body, _ := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
 	if !strings.Contains(string(body), `"2025-01-01T00:30:00Z"`) {
 		t.Fatalf("time not serialized as RFC 3339: %s", body)
-	}
-}
-
-func TestMarshal_NilDataReturnsEmptyEnvelope(t *testing.T) {
-	t.Parallel()
-
-	body, err := engine.Marshal(nil)
-	if err != nil {
-		t.Fatalf("Marshal(nil): %v", err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if got["account"] != "" {
-		t.Errorf("expected empty account for nil data, got %v", got["account"])
 	}
 }
 
@@ -150,7 +227,7 @@ func TestMarshal_NonStringKeyMapBecomesPairs(t *testing.T) {
 		1: "a",
 		2: "b",
 	})
-	body, _ := engine.Marshal(data)
+	body, _ := engine.MarshalWithProvider(context.Background(), data, dataprovidertest.FromData(data))
 	var got struct {
 		Plugins map[string]any `json:"plugins"`
 	}

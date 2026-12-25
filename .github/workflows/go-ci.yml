@@ -9,36 +9,62 @@ on:
 permissions:
   contents: read
 
-env:
-  # Track the latest stable Go release. Keep in lockstep with the
-  # GOLANGCI_LINT_VERSION pin so the lint binary can fully type-check
-  # the modules we ship. Pinned to 1.26.11 for the net/http
-  # (GO-2026-6859) and related stdlib fixes.
-  GO_VERSION: "1.26.11"
-  # Built against Go 1.26; matches the runner pin above.
-  GOLANGCI_LINT_VERSION: "v2.12.2"
-
-# Job placement: every Linux/x86 job (test / vet / lint / vuln /
-# test-race / test-resvg / test-heavy / compliance) runs on the
-# GitHub-hosted `ubuntu-latest` runner. Self-hosted runners must not be
-# used from a `pull_request`-triggered workflow on a public repository
-# — untrusted PR code would execute inside the maintainer's home
-# environment. Only smoke-macos stays on a GitHub-hosted macos-latest
-# runner (the sole Darwin capacity) — it is temporarily commented out
-# below to conserve Actions minutes.
+# Tool versions come from mise.toml: each job installs only the tools it
+# runs through jdx/mise-action (`install_args`), at the versions pinned
+# there.
+#
+# The test and test-resvg jobs build resvg to WebAssembly (cached), so
+# the rasterizer tests run against the embedded module. Other jobs
+# compile without it: the embed falls back cleanly (internal/wasm), and
+# only tests that rasterize skip.
+#
+# Job placement: every Linux/x86 job (test / vet / lint / format /
+# editorconfig / typos / arbitre / markdown / vuln / test-race /
+# test-resvg / test-heavy / compliance) runs on the GitHub-hosted
+# `ubuntu-latest` runner.
+# Self-hosted runners must not be used from a `pull_request`-triggered
+# workflow on a public repository — untrusted PR code would execute
+# inside the maintainer's home environment. Only smoke-macos stays on a
+# GitHub-hosted macos-latest runner (the sole Darwin capacity) — it is
+# temporarily commented out below to conserve Actions minutes.
 jobs:
   test:
     name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          # rumdl lints the generated Markdown in tests.
+          install_args: go rumdl
+      # resvg compiled to WebAssembly, which the binaries and tests embed
+      # (scripts/build-resvg-wasm.sh), with its license notices. The
+      # cache key covers the script, which pins the resvg version, its
+      # cargo-about configuration, and mise.toml, which pins the tools;
+      # on a hit the files are restored and nothing is built.
+      - name: cache resvg.wasm
+        id: resvg-wasm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            internal/wasm/resvg/resvg.wasm
+            internal/wasm/resvg/VERSION
+            internal/wasm/resvg/NOTICES.txt
+          key: resvg-wasm-${{ hashFiles('scripts/build-resvg-wasm.sh', 'scripts/resvg-wasm/*', 'mise.toml') }}
+      - if: steps.resvg-wasm-cache.outputs.cache-hit != 'true'
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust aqua:WebAssembly/binaryen github:EmbarkStudios/cargo-about
+      - name: build resvg.wasm
+        if: steps.resvg-wasm-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-resvg-wasm.sh
       - name: go test
-        # resvg-dependent tests skip when the binary is absent (covered
-        # for real by test-resvg); the rest of the suite runs here.
+        env:
+          # Fail, rather than skip, the rasterizer tests if the module
+          # was not embedded.
+          METRICS_REQUIRE_EMBEDDED_RESVG: "1"
+          # Likewise the Markdown lint tests without rumdl.
+          METRICS_REQUIRE_RUMDL: "1"
         run: go test ./...
 
   vet:
@@ -46,10 +72,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          install_args: go
       - name: go vet
         run: go vet ./...
 
@@ -58,26 +83,88 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+          install_args: go golangci-lint
+      - name: golangci-lint
+        run: golangci-lint run --timeout=10m
+
+  format:
+    name: format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
-          args: --timeout=10m
+          install_args: aqua:oxc-project/oxc/oxfmt
+      - name: oxfmt --check
+        # Exclusions (generated files, upstream assets, fixtures) live in
+        # .oxfmtrc.json.
+        run: oxfmt --check
+
+  editorconfig:
+    name: editorconfig
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: editorconfig-checker
+      - name: editorconfig-checker
+        # Checks every file against .editorconfig, which unsets every rule
+        # for binary files and docs/original_examples. -ignore-defaults
+        # drops the checker's built-in exclude list, which would otherwise
+        # skip every .svg (the rendered cards and goldens) and go.mod/go.sum.
+        run: editorconfig-checker -ignore-defaults
+
+  typos:
+    name: typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: typos
+      - name: typos
+        # Checks the spelling of every file but those .typos.toml
+        # excludes.
+        run: typos
+
+  arbitre:
+    name: arbitre
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: github:jdx/arbitre shellcheck
+      - name: arbitre
+        # Also runs shellcheck over each run: script.
+        run: arbitre
+      - name: shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck
+
+  markdown:
+    name: markdown
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rumdl github:agent-sh/agnix
+      - name: rumdl
+        run: rumdl check .
+      - name: agnix
+        run: agnix .
 
   vuln:
     name: vuln
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-      - name: install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          install_args: go go:golang.org/x/vuln/cmd/govulncheck
       - name: govulncheck
         run: govulncheck ./...
 
@@ -86,8 +173,10 @@ jobs:
     runs-on: ubuntu-latest
     # golang:bookworm provides gcc so the race detector (which requires
     # CGO) works. The k3s runner environment has CGO disabled by default.
+    # The image's Go is the toolchain for this job, so keep the tag in
+    # step with `go` in mise.toml.
     container:
-      image: golang:1.26.11-bookworm
+      image: golang:1.26.12-bookworm
     env:
       # Propagates -buildvcs=false to every go command in this job,
       # including the go build call inside tests/integration TestMain,
@@ -95,10 +184,6 @@ jobs:
       GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
       - name: go test -race
         run: go test -race ./...
 
@@ -107,15 +192,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-      # resvg publishes a prebuilt linux/x86_64 binary; CI is amd64-only
-      # so curl it (much faster than the `cargo install` the Docker image
-      # uses for multi-arch) and verify the pinned checksum before trusting
-      # it. The rasterizer-dependent Go tests skip when the binary is
-      # absent, so this job is what actually exercises the resvg path.
+          install_args: go
+      # resvg compiled to WebAssembly, which the binaries and tests embed
+      # (scripts/build-resvg-wasm.sh), with its license notices. The
+      # cache key covers the script, which pins the resvg version, its
+      # cargo-about configuration, and mise.toml, which pins the tools;
+      # on a hit the files are restored and nothing is built.
+      - name: cache resvg.wasm
+        id: resvg-wasm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            internal/wasm/resvg/resvg.wasm
+            internal/wasm/resvg/VERSION
+            internal/wasm/resvg/NOTICES.txt
+          key: resvg-wasm-${{ hashFiles('scripts/build-resvg-wasm.sh', 'scripts/resvg-wasm/*', 'mise.toml') }}
+      - if: steps.resvg-wasm-cache.outputs.cache-hit != 'true'
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust aqua:WebAssembly/binaryen github:EmbarkStudios/cargo-about
+      - name: build resvg.wasm
+        if: steps.resvg-wasm-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-resvg-wasm.sh
+      # The native resvg binary of the same version, to check that the
+      # embedded module renders identically (TestResvgWasm_MatchesBinary)
+      # and to exercise the external-binary path, which METRICS_RESVG_PATH
+      # selects. resvg publishes a prebuilt linux/x86_64 binary; verify
+      # the pinned checksum before trusting it. Keep RESVG_VERSION in
+      # step with scripts/build-resvg-wasm.sh.
       - name: install resvg
         run: |
           set -euo pipefail
@@ -128,22 +234,20 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           install -m 0755 resvg "$HOME/.local/bin/resvg"
           echo "METRICS_RESVG_PATH=$HOME/.local/bin/resvg" >> "$GITHUB_ENV"
-      # The ARC runner pod ships no fonts, so resvg would skip every
-      # <text> and tests/visual's non-transparent-ratio floor trips.
-      # Reuse the Liberation Sans files already embedded for Go-side
-      # measurement (internal/render/fontmetrics) — resvg scans
-      # ~/.local/share/fonts, and using the identical TTFs keeps the
-      # raster deterministic against the measurement font.
+      # The runner ships no fonts the binary could use, so give it the
+      # Liberation Sans / Serif / Mono files the embedded module carries
+      # (internal/render/fontmetrics). resvg scans ~/.local/share/fonts,
+      # and both variants then see identical faces.
       - name: install fonts for resvg
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/share/fonts"
-          cp internal/render/fontmetrics/fonts/LiberationSans-*.ttf "$HOME/.local/share/fonts/"
-      # Run only the rasterizer-dependent tests here; the default `test`
-      # job already covers the rest of the suite (where they skip).
+          cp internal/render/fontmetrics/fonts/*.ttf "$HOME/.local/share/fonts/"
       - name: go test (resvg)
+        env:
+          METRICS_REQUIRE_EMBEDDED_RESVG: "1"
         run: |
-          go test ./internal/render -run 'Resvg|ApplyPadding'
+          go test ./internal/render/... -run 'Resvg|ApplyPadding|Run_'
           go test ./tests/integration -run 'Resvg'
           go test ./tests/visual
 
@@ -154,16 +258,16 @@ jobs:
     # embedded language database and go-git's shallow clone path
     # (languages.recent, languages.indepth). Both are pure Go; we just
     # want the wall-time cost off the default `test` job. Parallel with
-    # `test` + `test-resvg`.
+    # `test` + `test-resvg`. Built without resvg.wasm, so any rasterizing
+    # test skips here.
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          install_args: go
       - name: go test -tags=heavy
         run: |
-          go test -tags=heavy ./internal/plugins/languages -run 'Test(RecentRun_|Indepth_)'
+          go test -tags=heavy ./internal/plugins/languages -run 'Test(RecentRun_|Indepth_|AnalyzeRepository_|CommitRange)'
           go test -tags=heavy ./tests/integration -run 'TestComputeSVG_P3HeavyAllPlugins'
 
   compliance:
@@ -171,12 +275,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          install_args: go
       - name: compliance (no unadopted plugin refs, no removed sentinels, org_repo ignored)
         run: go test ./tests/compliance/...
+
+  check-compat:
+    name: check-compat
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: go
+      - name: upstream commit
+        id: upstream
+        run: |
+          commit=$(sed -n 's/^upstream_commit: //p' assets/.upstream.lock)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: lowlighter/metrics
+          ref: ${{ steps.upstream.outputs.commit }}
+          path: org_repo
+          persist-credentials: false
+      - name: check-compat
+        run: go run ./internal/tools/check-compat -upstream org_repo
 
   # smoke-macos is temporarily disabled to conserve GitHub-hosted
   # Actions minutes (macos-latest burns them at a 10x multiplier).
@@ -187,10 +315,9 @@ jobs:
   #   runs-on: macos-latest
   #   steps:
   #     - uses: actions/checkout@v7
-  #     - uses: actions/setup-go@v7
+  #     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
   #       with:
-  #         go-version: ${{ env.GO_VERSION }}
-  #         cache: true
+  #         install_args: go
   #     - name: go build
   #       run: go build ./...
   #     - name: go test (config subset, run when packages exist)
