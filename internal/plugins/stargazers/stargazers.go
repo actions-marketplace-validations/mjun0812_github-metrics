@@ -121,7 +121,7 @@ func (p *stargazersPlugin) Run(ctx context.Context, pc *plugins.PluginContext) (
 	if err != nil {
 		base.Skipped = true
 		base.SkippedReason = "repository list unavailable"
-		pc.Data.AppendError(xerrors.NewRetryableError(err))
+		pc.Data.AppendError(xerrors.NewRetryableError(fmt.Errorf("%s: %w", Name, err)))
 		return base, nil
 	}
 	now := pc.Now().UTC()
@@ -172,7 +172,7 @@ func repositoryList(ctx context.Context, pc *plugins.PluginContext) ([]plugins.R
 func skipFetch(pc *plugins.PluginContext, result *Result, err error) *Result {
 	result.Skipped = true
 	result.SkippedReason = "GraphQL fetch failed"
-	pc.Data.AppendError(xerrors.NewRetryableError(err))
+	pc.Data.AppendError(xerrors.NewRetryableError(fmt.Errorf("%s: %w", Name, err)))
 	return result
 }
 
@@ -298,14 +298,6 @@ func fetchHiddenStargazers(ctx context.Context, rest *githubapi.REST, hidden *pl
 			return out, nil
 		}
 	}
-}
-
-// LookupLocationForSample is an internal helper exposed only so the
-// gen-worldmap-sample tool can resolve fixture locations through the
-// exact same offline geocoder the plugin uses at runtime. It should
-// not be called by other plugins.
-func LookupLocationForSample(location string) (geo.Location, bool) {
-	return geo.Default().Lookup(location)
 }
 
 // buildWorldmap turns the fetched stargazers into a deduplicated list

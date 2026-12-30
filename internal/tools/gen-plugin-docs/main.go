@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/mjun0812/github-metrics/internal/metadata"
@@ -97,22 +96,51 @@ var sampleOverrides = map[string]string{
 	"contributors": "plugin-contributors-repo-contributions",
 }
 
-// variantTile represents a plugin variant that ships a visually distinct
-// render worth its own tile in the README gallery. Variants do not have
-// their own doc page — the caption links back to the parent plugin's
-// page.
-type variantTile struct {
-	parentSlug  string // e.g. "stargazers"
-	variantName string // e.g. "worldmap"
-	sampleBase  string // e.g. "plugin-stargazers-worldmap"
+// sampleVariant is a sample of a plugin with other inputs than its
+// page's main sample.
+type sampleVariant struct {
+	sampleBase string // e.g. "plugin-stargazers-graph"
+	inputs     []usageInput
 }
 
-// galleryVariants are the extra gallery tiles rendered after the main
-// per-plugin thumbnails. Kept in a small list so the README gallery
-// stays readable while still surfacing high-signal variants (currently
-// only `stargazers` worldmap, #396).
-var galleryVariants = []variantTile{
-	{parentSlug: "stargazers", variantName: "worldmap", sampleBase: "plugin-stargazers-worldmap"},
+// sampleVariants lists, per plugin slug, the samples its page shows
+// below the main one: those whose inputs change how the card looks, not
+// only its data. inputs are the ones that make the difference; the full
+// set is in scripts/samples.json.
+var sampleVariants = map[string][]sampleVariant{
+	"achievements": {
+		{sampleBase: "plugin-achievements-compact", inputs: []usageInput{{key: "plugin_achievements_display", value: "compact"}}},
+	},
+	"calendar": {
+		{sampleBase: "plugin-calendar-full", inputs: []usageInput{{key: "plugin_calendar_limit", value: "0"}}},
+	},
+	"isocalendar": {
+		{sampleBase: "plugin-isocalendar-fullyear", inputs: []usageInput{{key: "plugin_isocalendar_duration", value: "full-year"}}},
+	},
+	"languages": {
+		{sampleBase: "plugin-languages-recent", inputs: []usageInput{{key: "plugin_languages_sections", value: "recently-used"}}},
+		{sampleBase: "plugin-languages-indepth", inputs: []usageInput{{key: "plugin_languages_indepth", value: "yes"}}},
+	},
+	"notable": {
+		{sampleBase: "plugin-notable-indepth", inputs: []usageInput{
+			{key: "plugin_notable_indepth", value: "yes"},
+			{key: "plugin_notable_repositories", value: "yes"},
+		}},
+	},
+	"people": {
+		{sampleBase: "plugin-people-repo-types", inputs: []usageInput{
+			{key: "template", value: "repository"},
+			{key: "repo", value: "flash-attention-prebuild-wheels"},
+			{key: "plugin_people_types", value: "stargazers, watchers, contributors"},
+		}},
+	},
+	"repositories": {
+		{sampleBase: "plugin-repositories-pinned", inputs: []usageInput{{key: "plugin_repositories_pinned", value: "6"}}},
+	},
+	"stargazers": {
+		{sampleBase: "plugin-stargazers-graph", inputs: []usageInput{{key: "plugin_stargazers_charts_type", value: "graph"}}},
+		{sampleBase: "plugin-stargazers-worldmap", inputs: []usageInput{{key: "plugin_stargazers_worldmap", value: "yes"}}},
+	},
 }
 
 // sampleRendered reports whether docs/examples/<base>.svg exists. A
@@ -304,6 +332,17 @@ func renderPluginPageLocale(slug string, meta metadata.Plugin, inputKeys []strin
 	} else {
 		fmt.Fprintf(&b, "![%s sample](../examples/%s.svg)\n\n", slug, sampleImageBase(slug))
 		fmt.Fprintf(&b, "> %s\n\n", ls.SampleCaption)
+	}
+	for _, variant := range sampleVariants[slug] {
+		if !sampleRendered(variant.sampleBase) {
+			continue
+		}
+		inputs := make([]string, 0, len(variant.inputs))
+		for _, input := range variant.inputs {
+			inputs = append(inputs, "`"+input.key+": "+input.value+"`")
+		}
+		fmt.Fprintf(&b, ls.VariantIntro+"\n\n", strings.Join(inputs, ls.VariantInputSeparator))
+		fmt.Fprintf(&b, "![%s sample](../examples/%s.svg)\n\n", strings.TrimPrefix(variant.sampleBase, "plugin-"), variant.sampleBase)
 	}
 
 	// Human-authored: when-to-use. Skip the header entirely when no
@@ -742,15 +781,19 @@ func updateReadme(root string) error {
 // renderReadme returns the root README name as it is and with its
 // plugins gallery regenerated.
 func renderReadme(root, name string) (raw, updated string, err error) {
-	suffix := ""
+	strs := enStrings
 	if name == "README_ja.md" {
-		suffix = jaStrings.FileSuffix
+		strs = jaStrings
 	}
 	content, err := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // operator-controlled paths inside the project tree
 	if err != nil {
 		return "", "", fmt.Errorf("read %s: %w", name, err)
 	}
-	updated, err = mergeReadme(string(content), renderGallery(suffix))
+	gallery, err := renderGallery(root, strs)
+	if err != nil {
+		return "", "", fmt.Errorf("%s: %w", name, err)
+	}
+	updated, err = mergeReadme(string(content), gallery)
 	if err != nil {
 		return "", "", fmt.Errorf("%s: %w", name, err)
 	}
@@ -775,81 +818,6 @@ func mergeReadme(content, gallery string) (string, error) {
 	}
 
 	return content, nil
-}
-
-// galleryTile is one cell of the README plugin gallery. Populated once
-// per adopted plugin plus once per entry in `galleryVariants`, then
-// chunked into three-column rows.
-type galleryTile struct {
-	// altText is the img alt attribute; also the anchor text of the
-	// thumbnail link.
-	altText string
-	// sampleBase is the docs/examples/<sampleBase>.svg thumbnail source.
-	sampleBase string
-	// caption is the markdown-formatted cell label rendered under the
-	// thumbnail (e.g. `` [`stargazers`](docs/plugins/stargazers.md) `` or
-	// `` [`stargazers` — worldmap](docs/plugins/stargazers.md) ``).
-	caption string
-	// href is the click target for both the thumbnail and the caption.
-	href string
-}
-
-func renderGallery(suffix string) string {
-	slugs := append([]string(nil), adoptedSlugs...)
-	sort.Strings(slugs)
-
-	tiles := make([]galleryTile, 0, len(slugs)+len(galleryVariants))
-	for _, s := range slugs {
-		if !sampleRendered(sampleImageBase(s)) {
-			continue
-		}
-		tiles = append(tiles, galleryTile{
-			altText:    s,
-			sampleBase: sampleImageBase(s),
-			caption:    fmt.Sprintf("[`%s`](docs/plugins/%s%s.md)", s, s, suffix),
-			href:       fmt.Sprintf("docs/plugins/%s%s.md", s, suffix),
-		})
-	}
-	for _, v := range galleryVariants {
-		tiles = append(tiles, galleryTile{
-			altText:    fmt.Sprintf("%s %s", v.parentSlug, v.variantName),
-			sampleBase: v.sampleBase,
-			caption:    fmt.Sprintf("[`%s` — %s](docs/plugins/%s%s.md)", v.parentSlug, v.variantName, v.parentSlug, suffix),
-			href:       fmt.Sprintf("docs/plugins/%s%s.md", v.parentSlug, suffix),
-		})
-	}
-
-	var b strings.Builder
-	b.WriteString(galleryMarkerStart)
-	b.WriteString("\n")
-	b.WriteString("| | | |\n")
-	b.WriteString("|:---:|:---:|:---:|\n")
-
-	for i := 0; i < len(tiles); i += 3 {
-		// Thumbnail row.
-		b.WriteString("|")
-		for c := 0; c < 3; c++ {
-			if i+c >= len(tiles) {
-				b.WriteString(" |")
-				continue
-			}
-			t := tiles[i+c]
-			fmt.Fprintf(&b, " [![%s](docs/examples/%s.svg)](%s) |", t.altText, t.sampleBase, t.href)
-		}
-		b.WriteString("\n")
-		// Caption row.
-		b.WriteString("|")
-		for c := 0; c < 3; c++ {
-			if i+c >= len(tiles) {
-				b.WriteString(" |")
-				continue
-			}
-			fmt.Fprintf(&b, " %s |", tiles[i+c].caption)
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(galleryMarkerEnd)
-	return b.String()
 }
 
 // ---------- repoRoot ----------

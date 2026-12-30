@@ -2,8 +2,9 @@
 // base-aggregated statistics into rank-graded badges per upstream's
 // metrics achievements panel.
 //
-// User accounts rank against the 18-entry userRankTable, which mirrors
-// upstream `org_repo/source/plugins/achievements/list/users.mjs`. The
+// User accounts rank against the 19-entry userRankTable, which mirrors
+// upstream `org_repo/source/plugins/achievements/list/users.mjs`, plus
+// Defender, this project's own. The
 // six upstream user achievements not adopted are Manager (deprecated
 // Projects classic), Verified / Explorer (HTML scraping), Automator /
 // Infographile / Octonaut (secret / env-specific badges).
@@ -21,10 +22,12 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 	"github.com/mjun0812/github-metrics/internal/plugins/pluginutil"
 )
@@ -55,6 +58,9 @@ type Result struct {
 	Display       string            `json:"display"`
 	List          []Achievement     `json:"list"`
 	Ranks         map[string]string `json:"ranks"`
+	// SecurityAdvisories lists the advisories behind the Defender
+	// achievement. It is nil when they were not fetched.
+	SecurityAdvisories []SecurityAdvisory `json:"securityAdvisories,omitempty"`
 }
 
 // IsSkipped lets the classic dispatcher detect the skipped path
@@ -76,7 +82,24 @@ type Achievement struct {
 type subject struct {
 	*plugins.Data
 	now time.Time
+	// advisories is the number of security advisories crediting the user.
+	advisories int
 }
+
+// source is the provider data a rank-table value function reads.
+type source int
+
+const (
+	// sourceProfile is the user's or the organization's profile.
+	sourceProfile source = iota
+	// sourceContributions is the user's contribution totals.
+	sourceContributions
+	// sourceRepositories is the repository list and its summary.
+	sourceRepositories
+	// sourceAdvisories is the security advisories crediting the user, which
+	// deferAdvisories fetches.
+	sourceAdvisories
+)
 
 // rankSpec lists the per-achievement thresholds. The thresholds vector
 // is `[C, B, A, S, X-max]` taken verbatim from upstream `users.mjs` /
@@ -96,10 +119,14 @@ type rankSpec struct {
 	thresholds  [4]int // C, B, A, S minimums
 	value       func(subject) int
 	description func(value int) string
+	// source is what value reads. The achievement is left out when it
+	// could not be fetched, rather than ranked as 0.
+	source source
 }
 
 // userRankTable enumerates the 18 adopted user achievements in
-// upstream order, with the thresholds of users.mjs.
+// upstream order, with the thresholds of users.mjs, then this project's
+// own.
 var userRankTable = []rankSpec{
 	{
 		id:          "developer",
@@ -108,6 +135,7 @@ var userRankTable = []rankSpec{
 		thresholds:  [4]int{1, 20, 50, 100},
 		value:       repositoryCount,
 		description: describeRepositories,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "forker",
@@ -116,6 +144,7 @@ var userRankTable = []rankSpec{
 		thresholds:  [4]int{1, 5, 10, 20},
 		value:       forkCount,
 		description: describeForks,
+		source:      sourceRepositories,
 	},
 	{
 		id:         "contributor",
@@ -131,6 +160,7 @@ var userRankTable = []rankSpec{
 		description: func(v int) string {
 			return fmt.Sprintf("Opened %d pull %s", v, plural(v, "request"))
 		},
+		source: sourceContributions,
 	},
 	{
 		id:         "reviewer",
@@ -146,6 +176,7 @@ var userRankTable = []rankSpec{
 		description: func(v int) string {
 			return fmt.Sprintf("Reviewed %d pull %s", v, plural(v, "request"))
 		},
+		source: sourceContributions,
 	},
 	{
 		id:         "packager",
@@ -156,6 +187,7 @@ var userRankTable = []rankSpec{
 			return d.Computed.Repositories.Packages
 		},
 		description: describePackages,
+		source:      sourceRepositories,
 	},
 	{
 		id:         "gister",
@@ -239,6 +271,7 @@ var userRankTable = []rankSpec{
 		thresholds:  [4]int{1, 1000, 5000, 10000},
 		value:       maxStars,
 		description: describeMaxStars,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "inspirer",
@@ -247,6 +280,7 @@ var userRankTable = []rankSpec{
 		thresholds:  [4]int{1, 100, 500, 1000},
 		value:       maxForks,
 		description: describeMaxForks,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "polyglot",
@@ -255,6 +289,7 @@ var userRankTable = []rankSpec{
 		thresholds:  [4]int{1, 4, 8, 16},
 		value:       languageCount,
 		description: describeLanguages,
+		source:      sourceRepositories,
 	},
 	{
 		id:         "member",
@@ -293,6 +328,7 @@ var userRankTable = []rankSpec{
 		description: func(v int) string {
 			return fmt.Sprintf("Performed %d %s across owned repositories", v, plural(v, "deployment"))
 		},
+		source: sourceRepositories,
 	},
 	{
 		id:         "chatter",
@@ -324,6 +360,20 @@ var userRankTable = []rankSpec{
 			return fmt.Sprintf("Marked as answer on %d %s", v, plural(v, "discussion"))
 		},
 	},
+	{
+		id:         "defender",
+		title:      "Defender",
+		icon:       "shield",
+		thresholds: [4]int{1, 5, 10, 20},
+		value:      func(d subject) int { return d.advisories },
+		description: func(v int) string {
+			if v == 1 {
+				return "Credited in 1 security advisory"
+			}
+			return fmt.Sprintf("Credited in %d security advisories", v)
+		},
+		source: sourceAdvisories,
+	},
 }
 
 // orgRankTable enumerates the 9 adopted organization achievements in
@@ -340,6 +390,7 @@ var orgRankTable = []rankSpec{
 		thresholds:  [4]int{1, 50, 100, 200},
 		value:       repositoryCount,
 		description: describeRepositories,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "forkers",
@@ -349,6 +400,7 @@ var orgRankTable = []rankSpec{
 		thresholds:  [4]int{1, 10, 30, 50},
 		value:       forkCount,
 		description: describeForks,
+		source:      sourceRepositories,
 	},
 	{
 		id:         "packagers",
@@ -372,6 +424,7 @@ var orgRankTable = []rankSpec{
 		thresholds:  [4]int{1, 5000, 10000, 30000},
 		value:       maxStars,
 		description: describeMaxStars,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "inspirers",
@@ -381,6 +434,7 @@ var orgRankTable = []rankSpec{
 		thresholds:  [4]int{1, 500, 1000, 3000},
 		value:       maxForks,
 		description: describeMaxForks,
+		source:      sourceRepositories,
 	},
 	{
 		id:          "polyglots",
@@ -390,6 +444,7 @@ var orgRankTable = []rankSpec{
 		thresholds:  [4]int{1, 8, 16, 32},
 		value:       languageCount,
 		description: describeLanguages,
+		source:      sourceRepositories,
 	},
 	{
 		id:         "sponsors",
@@ -568,7 +623,7 @@ func (p *achievementsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 	// dependency on base having populated pc.Data.Computed.* and
 	// pc.Data.User). Value functions then read this synthetic
 	// *plugins.Data so the rank table signatures stay untouched.
-	eff := effectiveData(ctx, pc)
+	eff, missing := effectiveData(ctx, pc)
 	if eff.User == nil && eff.Organization == nil && eff.Computed.Repositories.Count == 0 &&
 		eff.Computed.TotalCommits == 0 && len(eff.Computed.RepositoryList) == 0 {
 		return &Result{
@@ -584,27 +639,52 @@ func (p *achievementsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 	if eff.Account == plugins.AccountOrganization {
 		table = orgRankTable
 	}
-	list := make([]Achievement, 0, len(table))
-	ranks := make(map[string]string, len(table))
+	base := subject{Data: eff, now: pc.Now()}
+	earned := rank(table, in, base, func(spec rankSpec) bool {
+		return spec.source != sourceAdvisories && !missing[spec.source]
+	})
+	res := &Result{Display: in.display, List: earned.shown(in.limit), Ranks: earned.ranks}
+	deferAdvisories(pc, table, in, earned, base, res)
+	return res, nil
+}
+
+// ranking is the outcome of rank: the achievements that meet the
+// threshold, and the rank of every selected one.
+type ranking struct {
+	list  []Achievement
+	ranks map[string]string
+}
+
+// rank ranks data against the achievements of table that in selects and
+// that accept accepts.
+func rank(table []rankSpec, in inputs, data subject, accept func(rankSpec) bool) ranking {
+	out := ranking{list: make([]Achievement, 0, len(table)), ranks: make(map[string]string, len(table))}
 	for _, spec := range table {
-		if !shouldInclude(spec, in) {
+		if !shouldInclude(spec, in) || !accept(spec) {
 			continue
 		}
-		val := spec.value(subject{Data: eff, now: pc.Now()})
-		rank := rankOf(val, spec.thresholds)
-		ranks[spec.id] = rank
-		if !meetsThreshold(rank, in.threshold) {
+		val := spec.value(data)
+		grade := rankOf(val, spec.thresholds)
+		out.ranks[spec.id] = grade
+		if !meetsThreshold(grade, in.threshold) {
 			continue
 		}
-		list = append(list, Achievement{
+		out.list = append(out.list, Achievement{
 			ID:          spec.id,
-			Rank:        rank,
+			Rank:        grade,
 			Title:       spec.title,
 			Description: spec.description(val),
 			Icon:        spec.icon,
 			Value:       val,
 		})
 	}
+	return out
+}
+
+// shown returns the first limit achievements, or all when limit is 0,
+// from the highest rank to the lowest.
+func (r ranking) shown(limit int) []Achievement {
+	list := slices.Clone(r.list)
 	sort.SliceStable(list, func(i, j int) bool {
 		ri, rj := rankWeight(list[i].Rank), rankWeight(list[j].Rank)
 		if ri != rj {
@@ -612,10 +692,10 @@ func (p *achievementsPlugin) Run(ctx context.Context, pc *plugins.PluginContext)
 		}
 		return list[i].ID < list[j].ID
 	})
-	if in.limit > 0 && len(list) > in.limit {
-		list = list[:in.limit]
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
 	}
-	return &Result{Display: in.display, List: list, Ranks: ranks}, nil
+	return list
 }
 
 // shouldInclude applies plugin_achievements_ignored and
@@ -736,26 +816,74 @@ func normalizeDisplay(display string) string {
 // The rank tables' func(*plugins.Data) signatures are preserved so the
 // per-achievement specs stay readable; the helper only changes WHERE
 // the fields come from.
-func effectiveData(ctx context.Context, pc *plugins.PluginContext) *plugins.Data {
-	eff := plugins.NewData()
+//
+// missing holds the sources that could not be fetched, each failure being
+// recorded on pc.Data as retryable. When only the contribution totals failed, User is
+// the profile without them.
+func effectiveData(ctx context.Context, pc *plugins.PluginContext) (eff *plugins.Data, missing map[source]bool) {
+	eff, missing = plugins.NewData(), map[source]bool{}
+	// The repositories cannot be fetched without the profile either, and
+	// then fail with the same error, which is recorded once.
+	recorded := map[string]bool{}
+	fail := func(err error, sources ...source) {
+		if message := err.Error(); !recorded[message] {
+			recorded[message] = true
+			pc.Data.AppendError(xerrors.NewRetryableError(fmt.Errorf("%s: %w", Name, err)))
+		}
+		for _, failed := range sources {
+			missing[failed] = true
+		}
+	}
 	eff.Account = pc.Data.Account
 	eff.Computed = pc.Data.Computed
 	if plugins.IsOrganization(ctx, pc.Provider, pc.Logger) {
 		eff.Account = plugins.AccountOrganization
-		if org, err := pc.Provider.Organization(ctx); err == nil && org != nil {
-			eff.Organization = org
+		org, err := pc.Provider.Organization(ctx)
+		if err != nil {
+			fail(err, sourceProfile)
 		}
-	} else if u, err := pc.Provider.UserContributions(ctx); err == nil && u != nil {
-		eff.User = u
+		eff.Organization = org
+	} else {
+		prof, err := plugins.ProfileWithContributions(ctx, pc.Provider)
+		switch {
+		case prof != nil:
+			eff.User = prof.User
+			if err != nil {
+				fail(err, sourceContributions)
+			}
+		case err != nil:
+			fail(err, sourceProfile, sourceContributions)
+		}
 	}
-	if summary, err := pc.Provider.RepositorySummary(ctx); err == nil && summary != nil {
-		eff.Computed.Repositories = *summary
+	if err := fillRepositories(ctx, pc.Provider, &eff.Computed); err != nil {
+		fail(err, sourceRepositories)
 	}
-	if repos, err := pc.Provider.Repositories(ctx); err == nil && repos != nil {
-		eff.Computed.RepositoryList = repos
+	return eff, missing
+}
+
+// fillRepositories sets the repository summary and lists of computed. The
+// provider reads all three in one fetch, so it returns the first error.
+func fillRepositories(ctx context.Context, provider plugins.Provider, computed *plugins.Computed) error {
+	summary, err := provider.RepositorySummary(ctx)
+	if err != nil {
+		return err
 	}
-	if repos, err := pc.Provider.AllRepositories(ctx); err == nil && repos != nil {
-		eff.Computed.AllRepositoryList = repos
+	if summary != nil {
+		computed.Repositories = *summary
 	}
-	return eff
+	repos, err := provider.Repositories(ctx)
+	if err != nil {
+		return err
+	}
+	if repos != nil {
+		computed.RepositoryList = repos
+	}
+	all, err := provider.AllRepositories(ctx)
+	if err != nil {
+		return err
+	}
+	if all != nil {
+		computed.AllRepositoryList = all
+	}
+	return nil
 }

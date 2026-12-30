@@ -25,8 +25,10 @@ package base
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	xerrors "github.com/mjun0812/github-metrics/internal/errors"
 	"github.com/mjun0812/github-metrics/internal/plugins"
 )
 
@@ -53,6 +55,10 @@ type Result struct {
 	// them, as upstream's data.user and data.computed do.
 	Profile           *plugins.Profile              `json:"-"`
 	RepositorySummary *plugins.ComputedRepositories `json:"-"`
+	// ContributionsMissing is set when the contribution totals could not
+	// be fetched. Profile then holds 0 for them, and the Activity column
+	// leaves their rows out.
+	ContributionsMissing bool `json:"-"`
 	// Error records plugin-local failures so callers can surface them
 	// without stopping the render pipeline.
 	Error error `json:"-"`
@@ -89,13 +95,16 @@ func (*basePlugin) Run(ctx context.Context, pc *plugins.PluginContext) (any, err
 	if err != nil {
 		res.Error = err
 		recordError(pc, err)
-		return res, nil //nolint:nilerr // plugin-local failure: recordError threads it onto Data.Errors; returning nil lets the partial degrade without aborting the render.
+		if profile == nil {
+			return res, nil //nolint:nilerr // plugin-local failure: recordError threads it onto Data.Errors; returning nil lets the partial degrade without aborting the render.
+		}
+		res.ContributionsMissing = true
 	}
 	res.Profile = profile
 
 	summary, err := pc.Provider.RepositorySummary(ctx)
 	if err != nil {
-		res.Error = err
+		res.Error = errors.Join(res.Error, err)
 		recordError(pc, err)
 		return res, nil //nolint:nilerr // same plugin-local failure contract; do not propagate so other plugins still render.
 	}
@@ -116,5 +125,5 @@ func recordError(pc *plugins.PluginContext, err error) {
 	if err == nil {
 		return
 	}
-	pc.Data.AppendError(fmt.Errorf("%s: %w", Name, err))
+	pc.Data.AppendError(xerrors.NewRetryableError(fmt.Errorf("%s: %w", Name, err)))
 }

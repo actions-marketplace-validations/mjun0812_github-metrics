@@ -50,7 +50,7 @@ inputs:
     description: |
       表示する追加情報。
 
-      `lines` は [`plugin_languages_indepth`](languages.ja.md#plugin_languages_indepth) が有効な場合のみ利用できます。
+      `most-used` セクションの `lines` は [`plugin_languages_indepth`](languages.ja.md#plugin_languages_indepth) が有効な場合のみ利用できます。
 
   plugin_languages_indepth:
     description: |
@@ -80,6 +80,8 @@ inputs:
   plugin_languages_analysis_timeout:
     description: |
       Indepth モード — 解析のタイムアウト。
+
+      すべてのリポジトリの解析に許す時間 (分) です。達すると、処理中のリポジトリは [`plugin_languages_analysis_timeout_repositories`](languages.ja.md#plugin_languages_analysis_timeout_repositories) と同じ扱いで打ち切られ、まだ始まっていないリポジトリは除かれて、エラーとして報告されます。
 
   plugin_languages_analysis_timeout_repositories:
     description: |

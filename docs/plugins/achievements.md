@@ -10,6 +10,10 @@ This plugin displays several highlights about what an account has achieved on Gi
 
 > Rendered with `--user mjun0812` data, with only this plugin enabled. Regenerate with `mise run docs-examples`.
 
+With `plugin_achievements_display: compact`:
+
+![achievements-compact sample](../examples/plugin-achievements-compact.svg)
+
 <!-- AUTOGEN_START: config-table -->
 ## Configuration (inputs)
 
@@ -46,6 +50,12 @@ metrics-cli --user <your-login> \
   --plugin plugin_achievements=yes
 ```
 <!-- AUTOGEN_END: usage-snippet -->
+
+## Notes
+
+### Defender
+
+Defender counts the [security advisories](https://github.com/advisories) that credit the user, as the "security advisory credits" highlight of the GitHub profile does. The JSON and YAML outputs list them under `plugins.achievements.securityAdvisories`, with the CVE ID of each that has one. Ranks: C from 1, B from 5, A from 10, S from 20. It is read from github.com, as the API has no such search; ignore `defender` to skip the request.
 
 ## References
 

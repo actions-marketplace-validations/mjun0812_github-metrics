@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -153,22 +155,68 @@ func TestRenderPluginPage_SkipsEmptySections(t *testing.T) {
 	}
 }
 
-// TestRenderGallery_AllSlugsLinkedAlphabetically — the gallery table
-// references every adopted slug exactly once, in alphabetical order.
-func TestRenderGallery_AllSlugsLinkedAlphabetically(t *testing.T) {
+// TestRenderGallery_ListsEveryPlugin asserts every adopted plugin has a
+// card in the gallery sections, in both languages. A new plugin fails
+// here until it is placed in gallerySections.
+func TestRenderGallery_ListsEveryPlugin(t *testing.T) {
 	t.Parallel()
-	got := renderGallery("")
-	for _, s := range adoptedSlugs {
-		if !strings.Contains(got, sampleImageBase(s)+".svg") {
-			t.Errorf("gallery missing image for slug %q", s)
+	for _, strs := range []localeStrings{enStrings, jaStrings} {
+		_, sections, found := strings.Cut(mustRenderGallery(t, strs), "### ")
+		if !found {
+			t.Fatalf("%s: gallery has no section", strs.Code)
 		}
-		if !strings.Contains(got, "docs/plugins/"+s+".md") {
-			t.Errorf("gallery missing link for slug %q", s)
+		for _, slug := range adoptedSlugs {
+			if !strings.Contains(sections, fmt.Sprintf(".svg)](docs/plugins/%s%s.md)", slug, strs.FileSuffix)) {
+				t.Errorf("%s: gallery has no card for %q", strs.Code, slug)
+			}
 		}
 	}
-	// Spot check alphabetical order: achievements before activity.
-	if strings.Index(got, "plugin-achievements") > strings.Index(got, "plugin-activity") {
-		t.Errorf("gallery rows not alphabetical (achievements should precede activity)")
+}
+
+func mustRenderGallery(t *testing.T, strs localeStrings) string {
+	t.Helper()
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gallery, err := renderGallery(root, strs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gallery
+}
+
+func TestGalleryRows(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		columns    [2][]int
+		rowHeights []int
+		cells      [2][]galleryCell
+	}{
+		"cards side by side": {
+			columns:    [2][]int{{100}, {80}},
+			rowHeights: []int{100},
+			cells:      [2][]galleryCell{{{0, 1}}, {{0, 1}}},
+		},
+		"staggered cards": {
+			columns:    [2][]int{{100, 200, 50}, {150, 180}},
+			rowHeights: []int{100, 50, 150, 50},
+			cells:      [2][]galleryCell{{{0, 1}, {1, 2}, {3, 1}}, {{0, 2}, {2, 2}}},
+		},
+		"cards that end together": {
+			columns:    [2][]int{{100, 100}, {60, 40, 90}},
+			rowHeights: []int{60, 40, 100},
+			cells:      [2][]galleryCell{{{0, 2}, {2, 1}}, {{0, 1}, {1, 1}, {2, 1}}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rowHeights, cells := galleryRows(tc.columns)
+			if !reflect.DeepEqual(rowHeights, tc.rowHeights) || !reflect.DeepEqual(cells, tc.cells) {
+				t.Errorf("galleryRows(%v) = %v, %v; want %v, %v", tc.columns, rowHeights, cells, tc.rowHeights, tc.cells)
+			}
+		})
 	}
 }
 
@@ -192,14 +240,14 @@ table
 
 ## Output formats
 `
-	once, err := mergeReadme(readme, renderGallery(""))
+	once, err := mergeReadme(readme, mustRenderGallery(t, enStrings))
 	if err != nil {
 		t.Fatalf("first merge: %v", err)
 	}
 	if !strings.Contains(once, galleryMarkerStart) || !strings.Contains(once, galleryMarkerEnd) {
 		t.Errorf("gallery markers missing after merge:\n%s", once)
 	}
-	twice, err := mergeReadme(once, renderGallery(""))
+	twice, err := mergeReadme(once, mustRenderGallery(t, enStrings))
 	if err != nil {
 		t.Fatalf("second merge: %v", err)
 	}
@@ -523,12 +571,58 @@ func TestSampleNotRendered(t *testing.T) { //nolint:paralleltest // swaps sample
 	if strings.Contains(page, "plugin-languages.svg") || !strings.Contains(page, enStrings.SamplePendingNotice) {
 		t.Errorf("page should carry the pending notice and no image:\n%s", page)
 	}
-	gallery := renderGallery("")
-	if strings.Contains(gallery, "docs/plugins/languages.md") {
+	gallery := mustRenderGallery(t, enStrings)
+	if strings.Contains(gallery, "plugin-languages.svg") {
 		t.Errorf("gallery should leave languages out until its sample exists:\n%s", gallery)
 	}
 	if !strings.Contains(gallery, "plugin-activity.svg") {
 		t.Errorf("gallery should keep the plugins whose samples exist:\n%s", gallery)
+	}
+}
+
+// TestSampleVariants asserts a page shows the samples of its variants
+// after its main one, each under the inputs that produce it, that those
+// inputs exist, and that a variant not rendered yet is left out. It swaps
+// the package-level sampleRendered, so it does not run in parallel.
+func TestSampleVariants(t *testing.T) { //nolint:paralleltest // swaps sampleRendered
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, err := os.ReadFile(filepath.Join(root, "action.yml")) //nolint:gosec // path inside the repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	for slug, variants := range sampleVariants {
+		for _, variant := range variants {
+			if _, err := os.Stat(filepath.Join(root, "docs", "examples", variant.sampleBase+".svg")); err != nil {
+				t.Errorf("%s: %v", slug, err)
+			}
+			for _, input := range variant.inputs {
+				if !strings.Contains(string(action), "\n  "+input.key+":\n") {
+					t.Errorf("%s: action.yml has no input %q", slug, input.key)
+				}
+			}
+			for _, locale := range []localeStrings{enStrings, jaStrings} {
+				page := renderPluginPageLocale(slug, metadata.Plugin{Name: slug}, nil, nil, locale)
+				if !strings.Contains(page, "(../examples/"+variant.sampleBase+".svg)") {
+					t.Errorf("%s (%s): page does not show %s", slug, locale.Code, variant.sampleBase)
+				}
+			}
+		}
+	}
+
+	saved := sampleRendered
+	t.Cleanup(func() { sampleRendered = saved })
+	sampleRendered = func(base string) bool { return base != "plugin-stargazers-worldmap" }
+	page := renderPluginPageLocale("stargazers", metadata.Plugin{Name: "stargazers"}, nil, nil, enStrings)
+	want := "With `plugin_stargazers_charts_type: graph`:\n\n![stargazers-graph sample](../examples/plugin-stargazers-graph.svg)\n"
+	mainAt, variantAt := strings.Index(page, "plugin-stargazers.svg"), strings.Index(page, want)
+	if mainAt < 0 || variantAt < mainAt {
+		t.Errorf("page should show the graph variant after the main sample:\n%s", page)
+	}
+	if strings.Contains(page, "worldmap") {
+		t.Errorf("page should leave out the variant not rendered yet:\n%s", page)
 	}
 }
 

@@ -82,6 +82,7 @@ so bumping a version there updates local hooks and CI together.
 | ------------- | -------------------------------------------------------------------- |
 | Go            | builds and tests; `go.mod` sets the minimum language version (1.26)  |
 | golangci-lint | `mise run lint`, `lefthook.yml`, `go-ci.yml`                         |
+| ast-grep      | `mise run lint`, `lefthook.yml`, `go-ci.yml`                         |
 | gofumpt       | `lefthook.yml`                                                       |
 | govulncheck   | `mise run lint`, `go-ci.yml`                                         |
 | lefthook      | the git hooks defined in `lefthook.yml`                              |
@@ -180,6 +181,18 @@ go-enry and go-git; their fixture-heavy tests are gated behind
 ```sh
 mise run test-heavy
 ```
+
+### live HTML tests
+
+`internal/githubhtml` reads github.com pages for data GitHub's APIs do
+not expose. Its `TestLive` tests check every parser against the real
+pages as part of `mise run test`, so that needs the network, but no
+token. `go test -short ./...` skips them. Add one with every new parser.
+
+In CI, the [live-html workflow](.github/workflows/live-html.yml) runs them
+on every pull request, on pushes to `main` and once a day. It is not a
+required check, because an outage or an HTML change on github.com fails it
+whatever the pull request changes.
 
 ### docker-smoke tests
 
@@ -333,7 +346,8 @@ mise run docs
 ```
 
 Refreshes `docs/plugins/*.md` from each plugin's `metadata.yml` and
-updates the README plugins-gallery AUTOGEN block. Human-authored
+updates the README plugins-gallery AUTOGEN block, whose cards and their
+texts are listed in `internal/tools/gen-plugin-docs/gallery.go`. Human-authored
 zones between `<!-- AUTOGEN_START: ... -->` markers are preserved
 byte-identically across re-runs.
 

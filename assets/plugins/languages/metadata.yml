@@ -94,7 +94,7 @@ inputs:
     description: |
       Additional details
 
-      Note that `lines` is only available when [`plugin_languages_indepth`](languages.md#plugin_languages_indepth) is enabled
+      Note that `lines` in the most used languages is only available when [`plugin_languages_indepth`](languages.md#plugin_languages_indepth) is enabled
     type: array
     format: comma-separated
     values:
@@ -148,6 +148,8 @@ inputs:
   plugin_languages_analysis_timeout:
     description: |
       Indepth mode - Analysis timeout
+
+      Minutes the analysis of all the repositories may take. When it is reached, the repositories in progress stop as they do at [`plugin_languages_analysis_timeout_repositories`](languages.md#plugin_languages_analysis_timeout_repositories). Those not started by then are left out and reported as an error.
     type: number
     default: 15
     min: 1

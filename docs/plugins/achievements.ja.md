@@ -10,6 +10,10 @@ GitHubでの活動から獲得した実績をランクとともに表示しま�
 
 > `--user mjun0812` のデータでこのプラグインのみを有効にしてレンダリングしたものです。`mise run docs-examples` で再生成できます。
 
+`plugin_achievements_display: compact` を指定した場合:
+
+![achievements-compact sample](../examples/plugin-achievements-compact.svg)
+
 <!-- AUTOGEN_START: config-table -->
 ## 設定 (inputs)
 
@@ -46,6 +50,12 @@ metrics-cli --user <your-login> \
   --plugin plugin_achievements=yes
 ```
 <!-- AUTOGEN_END: usage-snippet -->
+
+## 備考
+
+### Defender
+
+Defender は、GitHub プロフィールのハイライト「security advisory credits」と同じく、ユーザーがクレジットされた[セキュリティアドバイザリ](https://github.com/advisories)を数える。JSON / YAML 出力では `plugins.achievements.securityAdvisories` に一覧が入り、CVE ID があるものにはそれも付く。ランクは C が 1 件、B が 5 件、A が 10 件、S が 20 件から。API に該当する検索がないため github.com から読む。`defender` を ignored に指定するとリクエストを省ける。
 
 ## 参考
 
